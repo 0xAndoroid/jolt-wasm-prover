@@ -331,10 +331,7 @@ impl RelationRangeSession for Session {
         let witness = self.witness.ok_or_else(|| {
             AkitaError::InvalidInput("relation-range reference: tables before round 1".into())
         })?;
-        let weights = self
-            .weights
-            .map(|w| fields_to_bytes(&w))
-            .unwrap_or_default();
+        let weights = self.weights.map_or_default(|w| fields_to_bytes(&w));
         Ok((fields_to_bytes(&witness), weights))
     }
 }

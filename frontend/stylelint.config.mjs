@@ -13,7 +13,5 @@ export default {
     "at-rule-prelude-no-invalid": [true, {ignoreAtRules: ["apply"]}],
     // Vite resolves package imports; they are not literal stylesheet URLs.
     "import-notation": "string",
-    // Compact keyframes keep their single-line form.
-    "declaration-block-single-line-max-declarations": null,
   },
 };
