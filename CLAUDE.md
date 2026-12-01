@@ -66,7 +66,7 @@ Install web tools with `npm ci --ignore-scripts --prefix frontend`; versions are
 - `just lint` runs the four `scripts/lint/*.sh` scripts below, then `typos`.
 - `scripts/lint/web.sh` — strict TypeScript/checkJs, type-aware oxlint, knip, stylelint, html-validate.
 - `npm run lint --prefix frontend` — oxlint with React, hooks, accessibility, and typed rules.
-- `scripts/lint/python.sh` — Ruff ALL and formatter, via `uvx ruff@0.16.9`.
+- `scripts/lint/python.sh` — Ruff ALL and formatter, via `uvx ruff@0.17.6`.
 - `scripts/lint/shell.sh` — ShellCheck and shfmt; whitespace comes from `.editorconfig`.
 - `scripts/lint/rust.sh` — root crate format and Clippy; native always, native device features and WASM when Cargo.toml holds the local overrides from `./setup-wasm-deps.sh`; CI runs each scope in its own job, after `./setup-wasm-deps.sh` for `device` and `wasm`.
 
@@ -145,7 +145,7 @@ Cross-target proof check (native vs browser proof bytes, native verify of the br
 
 ## WASM Build Requirements
 
-- Stable Rust `1.99` pinned in `rust-toolchain.toml`. Current nightlies alias `Infallible` to `!` and break `allocative` (a hard dependency via `common/std`) with conflicting impls, so `-Z build-std` runs on stable via `RUSTC_BOOTSTRAP=1`
+- Stable Rust `1.100` pinned in `rust-toolchain.toml`. Current nightlies alias `Infallible` to `!` and break `allocative` (a hard dependency via `common/std`) with conflicting impls, so `-Z build-std` runs on stable via `RUSTC_BOOTSTRAP=1`
 - After switching toolchain versions, run `cargo clean --target wasm32-unknown-unknown` — stale `std` artifacts cause `condvar wait not supported` panics
 - `.cargo/config.toml` sets `+atomics,+bulk-memory,+mutable-globals`, 4 GB max memory, a 32 MiB main stack (Akita kernels recurse deeply), and `--export=__heap_base` (required by wasm-bindgen's threads transform); rayon workers run on wasm-bindgen's default 2 MiB thread stack (wasm-bindgen-rayon's worker init passes no `thread_stack_size`)
 - `wasm-pack` for building the WASM package

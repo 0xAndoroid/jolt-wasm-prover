@@ -97,7 +97,7 @@ jobs:
     steps:
       - run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100
         with:
           components: clippy,rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -106,9 +106,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: scripts/lint/rust.sh native
       - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: cargo-nextest@0.9.146
+          tool: cargo-nextest@0.9.152
       - name: Native test suite
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: cargo nextest run --cargo-quiet --locked --release --features native --no-tests fail
@@ -125,7 +125,7 @@ jobs:
     steps:
       - run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100
         with:
           components: clippy
       - run: ./setup-wasm-deps.sh
@@ -136,9 +136,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: scripts/lint/rust.sh device
       - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: cargo-nextest@0.9.146
+          tool: cargo-nextest@0.9.152
       - name: Native test suite with device features
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: cargo nextest run --cargo-quiet --locked --release --features native,trace-commit-device,digit-range-device,relation-range-device --no-tests fail
@@ -171,7 +171,7 @@ jobs:
             fi
           fi
           echo 'selected=true' >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100
         with:
           components: clippy,rust-src
           targets: wasm32-unknown-unknown
@@ -189,11 +189,11 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - if: steps.browser.outputs.selected == 'true'
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - if: steps.browser.outputs.selected == 'true'
-        uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: wasm-pack@0.15.0
+          tool: wasm-pack@0.15.1
       - name: Build browser package
         if: steps.browser.outputs.selected == 'true'
         env:
@@ -211,7 +211,7 @@ jobs:
           server_pid=$!
           trap 'kill "$server_pid"' EXIT
           curl --fail --silent --show-error --retry 10 --retry-connrefused http://127.0.0.1:8080/ >/dev/null
-          uv run --with playwright==1.64.1 bash -e <<'BROWSER'
+          uv run --with playwright==1.65.2 bash -e <<'BROWSER'
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             playwright install --with-deps --only-shell chromium
             python bench/test_ui_modes.py --smoke
@@ -231,10 +231,10 @@ jobs:
     steps:
       - run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: shellcheck@0.11.0,shfmt@3.14.1,typos@1.51.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+          tool: shellcheck@0.11.0,shfmt@3.14.1,typos@1.52.2
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: scripts/lint/shell.sh
       - run: scripts/lint/python.sh
       - run: typos

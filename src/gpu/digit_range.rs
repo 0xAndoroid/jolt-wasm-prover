@@ -184,7 +184,7 @@ fn handles_for(
         256 * FIELD_BYTES as u32,
         max_wg * MESSAGE_BYTES as u32,
     ];
-    let old = stale.map(|h| h.all().to_vec()).unwrap_or_default();
+    let old = stale.map_or_default(|h| h.all().to_vec());
     let mut args = vec![old.len() as u32];
     args.extend_from_slice(&old);
     args.push(sizes.len() as u32);
