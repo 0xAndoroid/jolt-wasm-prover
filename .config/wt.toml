@@ -1,8 +1,4 @@
-# `wt merge --no-commit` runs this on the one commit about to land on main: every check the
-# pull-request workflow ran, then the push that lands it.
-[[pre-merge]]
-base = "git fetch -q origin main && test \"$(git rev-parse HEAD^)\" = \"$(git rev-parse origin/main)\""
-
+# `wt hook pre-merge -y` runs these on the commit about to land (`wt -y land <sha>` runs them, then pushes): every check the pull-request workflow ran.
 [[pre-merge]]
 fmt = "cargo +stable fmt --all -- --check"
 
@@ -20,6 +16,3 @@ web-install = "npm ci --ignore-scripts --prefix frontend"
 
 [[pre-merge]]
 web = "scripts/lint/web.sh"
-
-[[pre-merge]]
-push = "git push origin HEAD:main"
