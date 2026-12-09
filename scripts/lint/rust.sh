@@ -27,7 +27,7 @@ host_gate() {
 
 scope=${1:-all}
 if [[ "$scope" == --staged ]]; then
-    git diff --cached --name-only --diff-filter=ACMRD -- 'src/*.rs' 'src/**/*.rs' 'preprocessing/*.rs' 'Cargo.toml' 'Cargo.lock' 'rust-toolchain.toml' 'scripts/lint/rust.sh' | grep -q . || exit 0
+    [[ -n "$(git diff --cached --name-only --diff-filter=ACMRD -- 'src/*.rs' 'src/**/*.rs' 'preprocessing/*.rs' 'Cargo.toml' 'Cargo.lock' 'rust-toolchain.toml' 'scripts/lint/rust.sh')" ]] || exit 0
     command -v cargo > /dev/null 2>&1 && cargo clippy --version > /dev/null 2>&1 && cargo fmt --version > /dev/null 2>&1 || exit 0
     scope=all
 fi

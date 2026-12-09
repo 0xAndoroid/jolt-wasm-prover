@@ -1,21 +1,18 @@
 name: CI
 
 on:
-  pull_request:
   push:
     branches: [main]
   workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
   frontend:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -34,7 +31,6 @@ jobs:
         working-directory: frontend
 
   rust-native:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -59,7 +55,6 @@ jobs:
         run: cargo nextest run --cargo-quiet --locked --release --features native --no-tests fail
 
   rust-device:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -86,7 +81,6 @@ jobs:
         run: cargo nextest run --cargo-quiet --locked --release --features native,trace-commit-device,digit-range-device,relation-range-device --no-tests fail
 
   rust-wasm:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -136,7 +130,6 @@ jobs:
           BROWSER
 
   shell-python:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -147,55 +140,18 @@ jobs:
         with:
           tool: shellcheck@0.11.0,shfmt@3.14.1,typos@1.52.2
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: cargo +stable fmt --all -- --check
       - run: scripts/lint/shell.sh
       - run: scripts/lint/python.sh
       - run: typos
 
   ci:
-    # PRs run fast lint/format here; main pushes and manual runs aggregate the full suite.
     if: ${{ always() && !cancelled() }}
     needs: [frontend, rust-native, rust-device, rust-wasm, shell-python]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - if: github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - if: github.event_name == 'pull_request'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - if: github.event_name == 'pull_request'
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: shellcheck@0.11.0,shfmt@3.14.1,typos@1.52.2
-      - if: github.event_name == 'pull_request'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - name: Rust format
-        if: github.event_name == 'pull_request'
-        run: cargo +stable fmt --all -- --check
-      - name: Shell lint
-        if: github.event_name == 'pull_request'
-        run: scripts/lint/shell.sh
-      - name: Python lint
-        if: github.event_name == 'pull_request'
-        run: scripts/lint/python.sh
-      - name: Spelling
-        if: github.event_name == 'pull_request'
-        run: typos
-      - name: Install frontend dependencies
-        if: github.event_name == 'pull_request'
-        run: npm ci --ignore-scripts
-        working-directory: frontend
-      - name: Web lint
-        if: github.event_name == 'pull_request'
-        run: scripts/lint/web.sh
-
       - name: Verify full suite
-        if: github.event_name != 'pull_request'
         env:
           JOBS: ${{ toJSON(needs) }}
         run: |

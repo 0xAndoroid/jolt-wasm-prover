@@ -40,7 +40,7 @@ npm run build
 DIST="$ROOT/frontend/dist"
 mkdir -p "$DIST/pkg"
 cp "$JS" "$WASM" "$DIST/pkg/"
-cp -r "$ROOT/pkg/snippets" "$DIST/pkg/"
+cp -R "$ROOT/pkg/snippets" "$DIST/pkg/"
 
 for f in _headers _redirects worker.js gpu-proxy.js wgsl/fp128.wgsl wgsl/commit/commit_accumulate.wgsl \
     wgsl/digit_range/round0.wgsl akita_schedules.bin sha2_program.bin keccak_program.bin; do
