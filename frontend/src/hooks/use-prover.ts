@@ -88,8 +88,12 @@ export function useProver() {
     modeReason: null,
   })
 
+  const [traceError, setTraceError] = useState('')
   const clientRef = useRef<WorkerClient | null>(null)
-  const programLoadResolvers = useRef(new Map<ProgramName, () => void>())
+  const pendingLoad = useRef<{
+    name: ProgramName
+    resolve: (ready: boolean) => void
+  } | null>(null)
 
   const log = useCallback((program: ProgramName, msg: string) => {
     setState((prev) => ({
@@ -103,14 +107,22 @@ export function useProver() {
   }, [])
 
   const setStatus = useCallback((statusText: string, status: AppStatus) => {
+    if (!clientRef.current) return
     setState((prev) => ({ ...prev, status, statusText }))
   }, [])
 
   const handleMessage = useCallback(
     (msg: WorkerResponse) => {
+      if (!clientRef.current) return
       if (msg.type === 'error') {
         const { gpu, trapped } = msg
-        if (trapped) log(trapped, `Error: ${msg.error}`)
+        if (msg.request === 'get-trace' && !trapped) {
+          setTraceError(`Trace download failed: ${msg.error}`)
+          return
+        }
+        pendingLoad.current?.resolve(false)
+        if (trapped) clientRef.current = null
+        if (typeof trapped === 'string') log(trapped, `Error: ${msg.error}`)
         setState((prev) => ({
           ...prev,
           status: 'error',
@@ -144,21 +156,12 @@ export function useProver() {
       }
 
       if (msg.type === 'program-loaded') {
-        const p = msg.program
-        setState((prev) => ({
-          ...prev,
-          programStates: {
-            ...prev.programStates,
-            [p]: { ...prev.programStates[p], loadState: 'ready' },
-          },
-        }))
-        log(p, 'Ready')
-        programLoadResolvers.current.get(p)?.()
-        programLoadResolvers.current.delete(p)
+        if (pendingLoad.current?.name === msg.program) pendingLoad.current.resolve(true)
         return
       }
 
       if (msg.type === 'trace') {
+        setTraceError('')
         const blob = new Blob([msg.trace], { type: 'application/json' })
         const url = URL.createObjectURL(blob)
         const a = document.createElement('a')
@@ -253,6 +256,7 @@ export function useProver() {
     if (!crossOriginIsolated) return () => {}
 
     const client = new WorkerClient(handleMessage, (e) => {
+      pendingLoad.current?.resolve(false)
       const msg = e.message || 'Failed to load WASM module. Run: wasm-pack build --release --target web'
       setStatus(msg, 'error')
       console.error(e)
@@ -263,13 +267,17 @@ export function useProver() {
     const gpu = storedMode() !== 'cpu'
     client.send({ type: 'init', data: { numThreads, cacheBust: CACHE_BUST, gpu } })
 
-    return () => { client.terminate() }
+    return () => {
+      clientRef.current = null
+      pendingLoad.current?.resolve(false)
+      client.terminate()
+    }
   }, [handleMessage, setStatus])
 
   const loadProgram = useCallback(
     async (name: ProgramName) => {
       const client = clientRef.current
-      if (!client) return
+      if (!client) return false
 
       setState((prev) => ({
         ...prev,
@@ -293,6 +301,7 @@ export function useProver() {
           return r.arrayBuffer()
         }),
       ])
+      if (clientRef.current !== client) return false
       log(
         name,
         `Program preprocessing: ${(program.byteLength / 1024 / 1024).toFixed(2)} MB`,
@@ -310,6 +319,9 @@ export function useProver() {
         },
         [program, elf],
       )
+      return new Promise<boolean>((resolve) => {
+        pendingLoad.current = { name, resolve }
+      })
     },
     [log, setStatus],
   )
@@ -322,25 +334,25 @@ export function useProver() {
       if (currentState.loadState === 'ready') return true
       // Treat 'loading' same as 'idle' — loadState can be stale after HMR/StrictMode
       // re-mount where the worker was recreated but state was preserved.
+      let ready = false
       try {
-        await loadProgram(name)
+        ready = await loadProgram(name)
       } catch (e) {
-        setState((prev) => ({
-          ...prev,
-          programStates: {
-            ...prev.programStates,
-            [name]: { ...prev.programStates[name], loadState: 'idle' },
-          },
-        }))
         const msg = e instanceof Error ? e.message : String(e)
         setStatus(`Error: ${msg}`, 'error')
         log(name, `Error: ${msg}`)
-        return false
       }
 
-      return new Promise<boolean>((resolve) => {
-        programLoadResolvers.current.set(name, () => { resolve(true) })
-      })
+      pendingLoad.current = null
+      setState((prev) => ({
+        ...prev,
+        programStates: {
+          ...prev.programStates,
+          [name]: { ...prev.programStates[name], loadState: ready ? 'ready' : 'idle' },
+        },
+      }))
+      if (ready) log(name, 'Ready')
+      return ready
     },
     [loadProgram, log, setStatus, state.programStates],
   )
@@ -425,7 +437,7 @@ export function useProver() {
   const setMode = useCallback(
     (mode: ProveMode) => {
       localStorage.setItem(MODE_STORAGE_KEY, mode)
-      if (mode === 'gpu') setStatus('Enabling GPU...', 'loading')
+      setStatus(mode === 'gpu' ? 'Enabling GPU...' : 'Disabling GPU...', 'loading')
       clientRef.current?.send({ type: 'set-gpu', data: { enabled: mode === 'gpu' } })
     },
     [setStatus],
@@ -434,6 +446,7 @@ export function useProver() {
   return {
     status: state.status,
     statusText: state.statusText,
+    traceError,
     wasmReady: state.wasmReady,
     programStates: state.programStates,
     outputLogs: state.outputLogs,

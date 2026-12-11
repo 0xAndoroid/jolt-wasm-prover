@@ -12,6 +12,7 @@ export function App() {
   const {
     status,
     statusText,
+    traceError,
     wasmReady,
     programStates,
     outputLogs,
@@ -61,9 +62,10 @@ export function App() {
           </p>
         </div>
 
-        {status === 'error' && (
+        {(status === 'error' || traceError) && (
           <div className="mb-6 rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-            {statusText}
+            {status === 'error' && <div>{statusText}</div>}
+            {traceError && <div>{traceError}</div>}
           </div>
         )}
 

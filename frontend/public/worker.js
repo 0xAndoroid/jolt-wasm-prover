@@ -271,9 +271,11 @@ self.onmessage = async (/** @type {MessageEvent<import("../types/runtime").Runti
         const gpu = dropDeadProxy();
         // A trap (allocation failure aborts as `unreachable`) leaves the wasm
         // instance unusable; the page marks the session dead.
-        const trapped = message.type === 'prove' && (err instanceof WebAssembly.RuntimeError || TRAP_RE.test(msg))
-            ? message.data.program
-            : undefined;
-        self.postMessage({ type: 'error', error: msg, ...(gpu && { gpu }), ...(trapped && { trapped }) });
+        let trapped;
+        if (err instanceof WebAssembly.RuntimeError || TRAP_RE.test(msg)) {
+            if (type === 'prove' || type === 'load-program') trapped = message.data.program;
+            if (type === 'get-trace') trapped = true;
+        }
+        self.postMessage({ type: 'error', request: type, error: msg, ...(gpu && { gpu }), ...(trapped && { trapped }) });
     }
 };

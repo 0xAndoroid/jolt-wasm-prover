@@ -77,6 +77,107 @@ def checked_label(page):
     return mode_button(page, pressed=True).inner_text().strip()
 
 
+def check_cpu_switch(browser, url):
+    page = browser.new_page()
+    page.add_init_script("""
+        window.Worker = class {
+            postMessage({type, data}) {
+                if (type === 'init') this.onmessage({data: {type: 'init-done', gpu: {status: 'ok'}}});
+                if (type === 'set-gpu' && !data.enabled) {
+                    window.ackCpu = () => this.onmessage({data: {type: 'gpu-status', gpu: {status: 'disabled'}}});
+                }
+            }
+            terminate() {}
+        };
+    """)
+    page.goto(url, wait_until="domcontentloaded")
+    wait_ready(page)
+    mode_button(page, name="CPU only").click()
+    page.wait_for_function("typeof window.ackCpu === 'function'")
+    generate = page.locator(f"{PANEL} .prove-btn")
+    check(generate.is_disabled(), "Generate waits for the CPU mode acknowledgement")
+    page.evaluate("window.ackCpu()")
+    mode_button(page, name="CPU only", pressed=True).wait_for()
+    check(generate.is_enabled(), "Generate available in CPU mode")
+    page.close()
+
+
+def mock_prover(page, overrides):
+    page.add_init_script("localStorage.setItem('jolt-prover-mode', 'cpu')")
+    page.route(
+        "**/pkg/jolt_wasm_prover.js",
+        lambda route: route.fulfill(
+            content_type="text/javascript",
+            body=f"""
+                export {{default}} from './jolt_wasm_prover.js?original';
+                export * from './jolt_wasm_prover.js?original';
+                {overrides}
+            """,
+        ),
+    )
+
+
+def check_load_trap(browser, url):
+    page = browser.new_page()
+    mock_prover(
+        page,
+        "export class WasmProver { constructor() { throw new WebAssembly.RuntimeError('unreachable'); } }",
+    )
+    page.goto(url, wait_until="domcontentloaded")
+    wait_ready(page)
+    generate = page.locator(f"{PANEL} .prove-btn")
+    generate.click()
+    page.locator("#status.error").wait_for()
+    check("The prover crashed" in page.locator("body").inner_text(), "load trap asks for a reload")
+    check(generate.is_disabled() and mode_button(page, name="CPU only").is_disabled(), "controls disabled")
+    page.close()
+
+
+def check_trace_during_load(browser, url):
+    page = browser.new_page()
+    mock_prover(
+        page,
+        """
+        export class WasmProver {}
+        export function get_trace_json() { throw new Error('synthetic trace failure'); }
+        """,
+    )
+    page.add_init_script("""
+        window.replies = [];
+        window.proves = [];
+        window.Worker = class extends Worker {
+            constructor(...args) {
+                super(...args);
+                this.addEventListener('message', e => {
+                    if (e.data.type === 'init-done') return;
+                    e.stopImmediatePropagation();
+                    replies.push(() => this.onmessage(e));
+                });
+            }
+            postMessage(message, transfer) {
+                if (message.type !== 'prove') return super.postMessage(message, transfer);
+                proves.push([message.data.program, message.data.input]);
+            }
+        };
+    """)
+    page.goto(url, wait_until="domcontentloaded")
+    wait_ready(page)
+    page.locator("#sha2-message").fill("a")
+    page.locator(f"{PANEL} .trace-btn").click()
+    page.wait_for_function("replies.length === 1")
+    generate = page.locator(f"{PANEL} .prove-btn")
+    generate.click()
+    page.wait_for_function("replies.length === 2")
+    page.evaluate("replies.shift()()")
+    page.get_by_text("synthetic trace failure").wait_for()
+    check(generate.is_disabled() and mode_button(page, name="GPU").is_disabled(), "load still owns controls")
+    check(not page.evaluate("proves.length"), "no dispatch before load acknowledgement")
+    page.evaluate("replies.shift()()")
+    page.locator("#status.proving").wait_for()
+    check(page.evaluate("proves") == [["sha2", list(b"a")]], "Generate dispatched once after trace failure")
+    page.close()
+
+
 def prove(page):
     seen = len(SHA_RE.findall(page.locator(f"{PANEL} .output").inner_text()))
     page.locator(f"{PANEL} .prove-btn").click()
@@ -234,6 +335,9 @@ def main():
         browser.close()
 
         browser = p.chromium.launch(headless=True)
+        check_cpu_switch(browser, args.url)
+        check_load_trap(browser, args.url)
+        check_trace_during_load(browser, args.url)
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         page.set_default_timeout(600_000)
         page.goto(args.url, wait_until="domcontentloaded")
