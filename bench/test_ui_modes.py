@@ -14,6 +14,7 @@
 # fails with `gpu proxy unresponsive`, the next prove runs on the CPU.
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -115,6 +116,75 @@ def mock_prover(page, overrides):
             """,
         ),
     )
+
+
+def gpu_page(browser, url, *, fail_shader=False):
+    page = browser.new_page()
+    mock_prover(
+        page,
+        """
+        Object.defineProperty(navigator, 'gpu', {value: {}});
+        let stage2 = true;
+        export function set_gpu_stage2_enabled(on) { stage2 = on; }
+        export function gpu_selftest() { return '{"status":"ok"}'; }
+        export function get_trace_json() { return JSON.stringify({stage2}); }
+
+        globalThis.Worker = class extends Worker {
+            constructor(url, options) {
+                if (url !== '/gpu-proxy.js') {
+                    super(url, options);
+                    return;
+                }
+                const script = `
+                    import "${new URL(url, location)}";
+                    const device = new EventTarget();
+                    device.createBuffer = () => ({});
+                    device.lost = new Promise(resolve => {
+                        const channel = new BroadcastChannel('test-gpu-loss');
+                        channel.onmessage = () => resolve({message: 'fixture device lost'});
+                    });
+                    const adapter = {limits: {}, requestDevice: () => {
+                        if (FAIL_SHADER) throw new Error('requested a device before shaders loaded');
+                        return device;
+                    }};
+                    Object.defineProperty(navigator, 'gpu', {value: {requestAdapter: () => adapter}});
+                    self.fetch = async () => new Response('', {status: FAIL_SHADER ? 503 : 200});
+                `;
+                super(URL.createObjectURL(new Blob([script], {type: 'text/javascript'})), options);
+            }
+        };
+        """.replace("FAIL_SHADER", "true" if fail_shader else "false"),
+    )
+    page.goto(url, wait_until="domcontentloaded")
+    wait_ready(page)
+    check(checked_label(page) == "CPU only", "saved CPU mode restored")
+    mode_button(page, name="GPU").click()
+    wait_ready(page)
+    return page
+
+
+def check_shader_failure(browser, url):
+    page = gpu_page(browser, url, fail_shader=True)
+    check(
+        "503" in page.get_by_text("GPU unavailable:").inner_text(), "shader failure before device acquisition"
+    )
+    check(checked_label(page) == "CPU only" and mode_button(page, name="GPU").is_disabled(), "CPU fallback")
+    page.close()
+
+
+def check_gpu_reenable(browser, url):
+    page = gpu_page(browser, url)
+    check(checked_label(page).startswith("GPU"), "GPU enabled from saved CPU mode")
+    with page.expect_download() as trace:
+        page.locator(f"{PANEL} .trace-btn").click()
+    check(json.loads(trace.value.path().read_text(encoding="utf-8"))["stage2"], "GPU includes stage 2")
+    mode_button(page, name="CPU only").click()
+    mode_button(page, name="CPU only", pressed=True).wait_for()
+    page.evaluate("new BroadcastChannel('test-gpu-loss').postMessage('lose')")
+    page.get_by_text("GPU unavailable: fixture device lost").wait_for()
+    check(mode_button(page, name="GPU").is_disabled(), "lost device cannot reuse the cached self-test")
+    check(page.locator(f"{PANEL} .prove-btn").is_enabled(), "CPU remains available")
+    page.close()
 
 
 def check_load_trap(browser, url):
@@ -337,6 +407,8 @@ def main():
 
         browser = p.chromium.launch(headless=True)
         check_cpu_switch(browser, args.url)
+        check_shader_failure(browser, args.url)
+        check_gpu_reenable(browser, args.url)
         check_load_trap(browser, args.url)
         check_trace_during_load(browser, args.url)
         page = browser.new_page(viewport={"width": 1440, "height": 900})

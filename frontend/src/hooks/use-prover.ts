@@ -18,7 +18,7 @@ import {
 import { WorkerClient } from '@/lib/worker-client'
 
 interface ProverState {
-  status: AppStatus
+  status: AppStatus | 'switching'
   statusText: string
   wasmReady: boolean
   programStates: Record<ProgramName, ProgramState>
@@ -106,7 +106,7 @@ export function useProver() {
     console.log(`[${program}] ${msg}`)
   }, [])
 
-  const setStatus = useCallback((statusText: string, status: AppStatus) => {
+  const setStatus = useCallback((statusText: string, status: ProverState['status']) => {
     if (!clientRef.current) return
     setState((prev) => ({ ...prev, status, statusText }))
   }, [])
@@ -148,8 +148,7 @@ export function useProver() {
       if (msg.type === 'gpu-status') {
         setState((prev) => ({
           ...prev,
-          status: prev.status === 'loading' ? 'ready' : prev.status,
-          statusText: prev.status === 'loading' ? 'Ready' : prev.statusText,
+          ...(prev.status === 'switching' && { status: 'ready', statusText: 'Ready' }),
           ...gpuState(msg.gpu),
         }))
         return
@@ -437,14 +436,14 @@ export function useProver() {
   const setMode = useCallback(
     (mode: ProveMode) => {
       localStorage.setItem(MODE_STORAGE_KEY, mode)
-      setStatus(mode === 'gpu' ? 'Enabling GPU...' : 'Disabling GPU...', 'loading')
+      setStatus(mode === 'gpu' ? 'Enabling GPU...' : 'Disabling GPU...', 'switching')
       clientRef.current?.send({ type: 'set-gpu', data: { enabled: mode === 'gpu' } })
     },
     [setStatus],
   )
 
   return {
-    status: state.status,
+    status: state.status === 'switching' ? 'loading' as const : state.status,
     statusText: state.statusText,
     traceError,
     wasmReady: state.wasmReady,

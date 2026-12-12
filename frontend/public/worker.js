@@ -30,6 +30,8 @@ let wasmExports;
 let scheduleArtifacts;
 /** @type {Worker | null} */
 let gpuProxy = null;
+/** @type {import("../src/lib/types").GpuInfo | null} */
+let lostGpu = null;
 /** @type {Record<string, WasmProver>} */
 const provers = {};
 
@@ -69,11 +71,17 @@ async function initGpu() {
         proxy.postMessage({ type: 'init', memory: wasmExports.memory, mailboxPtr });
     });
     if (report.type !== 'ready') {
-        gpuProxy.terminate();
         gpuProxy = null;
         set_gpu_unavailable();
         return { status: 'unavailable', reason: report.reason };
     }
+    proxy.onmessage = (/** @type {MessageEvent<import("../types/runtime").ProxyReport>} */ e) => {
+        if (e.data.type !== 'unavailable') return;
+        // Rust caches the first self-test for this WASM instance, even after device loss.
+        lostGpu = { status: 'unavailable', reason: e.data.reason };
+        set_gpu_unavailable();
+        self.postMessage({ type: 'gpu-status', gpu: lostGpu });
+    };
     set_gpu_enabled();
     return { ...selftest(), adapter: report.adapter, features: report.features, limits: report.limits };
 }
@@ -121,11 +129,11 @@ self.onmessage = async (/** @type {MessageEvent<import("../types/runtime").Runti
                 init_tracing();
                 set_gpu_op_timeout_ms(data.gpuTimeoutMs ?? 30000);
                 // gpu: true | false | 'w1' (GPU on, digit-range rounds on the CPU) | 'w2' (GPU on, trace commit on the CPU)
-                //      | 's2off' (W1 + W2 on, stage-2 rounds on the CPU). Only `true` enables the stage-2 device.
+                //      | 's2off' (W1 + W2 on, stage-2 rounds on the CPU).
                 const gpu = data.gpu ? await initGpu() : { status: 'disabled' };
                 set_gpu_commit_enabled(data.gpu !== 'w2');
                 set_gpu_digit_range_enabled(data.gpu !== 'w1');
-                set_gpu_stage2_enabled(data.gpu === true);
+                set_gpu_stage2_enabled(typeof data.gpu !== 'string');
                 set_digit_range_parity_rounds(data.parityRounds ?? 0);
                 set_relation_range_parity_rounds(data.parityRounds ?? 0);
                 self.postMessage({ type: 'init-done', gpu });
@@ -135,7 +143,9 @@ self.onmessage = async (/** @type {MessageEvent<import("../types/runtime").Runti
             case 'set-gpu': {
                 const { data } = message;
                 let gpu;
-                if (data.enabled) {
+                if (lostGpu) {
+                    gpu = lostGpu;
+                } else if (data.enabled) {
                     gpu = await initGpu();
                 } else {
                     set_gpu_disabled();

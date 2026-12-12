@@ -387,6 +387,7 @@ async function init(data) {
         'maxComputeWorkgroupStorageSize'])) {
         limits[k] = adapter.limits[k];
     }
+    for (const name of new Set(SHADERS.flat())) shaderSources.set(name, await fetchText(name));
     device = await adapter.requestDevice({
         requiredLimits: {
             maxBufferSize: adapter.limits.maxBufferSize,
@@ -397,11 +398,7 @@ async function init(data) {
         },
     });
     device.addEventListener('uncapturederror', (e) => { uncapturedError = e.error; });
-    void device.lost.then((info) => {
-        console.error('[gpu-proxy] device lost:', info.message);
-    });
     uniformBuffer = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    for (const name of new Set(SHADERS.flat())) shaderSources.set(name, await fetchText(name));
     const info = adapter.info || {};
     void loop().catch((/** @type {unknown} */ err) => {
         console.error("[gpu-proxy] mailbox stopped:", err);
@@ -418,8 +415,17 @@ self.onmessage = async (/** @type {MessageEvent<import("../types/runtime").Proxy
     if (e.data.type === 'hang') hung = true;
     if (e.data.type !== 'init') return;
     try {
-        self.postMessage(await init(e.data));
+        const report = await init(e.data);
+        self.postMessage(report);
+        if (report.type === 'ready') {
+            void device.lost.then((info) => {
+                console.error('[gpu-proxy] device lost:', info.message);
+                self.postMessage({ type: 'unavailable', reason: info.message || 'GPU device lost' });
+            });
+        }
     } catch (err) {
         self.postMessage({ type: 'unavailable', reason: err instanceof Error ? err.message : String(err) });
     }
+    // Only the proxy knows whether setup got a device. Terminating its owner crashes WebKit.
+    if (!device) self.close();
 };
