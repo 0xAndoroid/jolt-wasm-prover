@@ -152,6 +152,7 @@ def check_trace_during_load(browser, url):
                     if (e.data.type === 'init-done') return;
                     e.stopImmediatePropagation();
                     replies.push(() => this.onmessage(e));
+                    console.debug(`held reply ${replies.length}: ${e.data.type}`);
                 });
             }
             postMessage(message, transfer) {
@@ -163,11 +164,11 @@ def check_trace_during_load(browser, url):
     page.goto(url, wait_until="domcontentloaded")
     wait_ready(page)
     page.locator("#sha2-message").fill("a")
-    page.locator(f"{PANEL} .trace-btn").click()
-    page.wait_for_function("replies.length === 1")
+    with page.expect_console_message(lambda msg: msg.text == "held reply 1: error"):
+        page.locator(f"{PANEL} .trace-btn").click()
     generate = page.locator(f"{PANEL} .prove-btn")
-    generate.click()
-    page.wait_for_function("replies.length === 2")
+    with page.expect_console_message(lambda msg: msg.text == "held reply 2: program-loaded"):
+        generate.click()
     page.evaluate("replies.shift()()")
     page.get_by_text("synthetic trace failure").wait_for()
     check(generate.is_disabled() and mode_button(page, name="GPU").is_disabled(), "load still owns controls")
