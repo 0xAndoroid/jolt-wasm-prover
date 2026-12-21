@@ -9,12 +9,12 @@ import type {
 } from '@/lib/types'
 import {
   PROGRAMS,
-  PROGRAM_FILES,
   CACHE_BUST,
   SHA2_MAX_BYTES,
   ECDSA_TEST_VECTOR,
   MODE_STORAGE_KEY,
 } from '@/lib/constants'
+import { fetchProgramFiles } from '@/lib/program-files'
 import { WorkerClient } from '@/lib/worker-client'
 
 interface ProverState {
@@ -289,17 +289,7 @@ export function useProver() {
       log(name, 'Loading preprocessing...')
       setStatus(`Loading ${name} preprocessing...`, 'loading')
 
-      const files = PROGRAM_FILES[name]
-      const [program, elf] = await Promise.all([
-        fetch(`./${files.program}?${CACHE_BUST}`).then((r) => {
-          if (!r.ok) throw new Error(`Failed to load ${files.program}`)
-          return r.arrayBuffer()
-        }),
-        fetch(`./${files.elf}?${CACHE_BUST}`).then((r) => {
-          if (!r.ok) throw new Error(`Failed to load ${files.elf}`)
-          return r.arrayBuffer()
-        }),
-      ])
+      const [program, elf] = await fetchProgramFiles(name)
       if (clientRef.current !== client) return false
       log(
         name,

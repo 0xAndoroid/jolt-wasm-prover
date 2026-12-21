@@ -1,4 +1,6 @@
-export type ProgramName = 'sha2' | 'ecdsa' | 'keccak'
+import type { PROGRAMS } from './constants'
+
+export type ProgramName = (typeof PROGRAMS)[number]
 
 type LoadState = 'idle' | 'loading' | 'ready'
 
@@ -35,11 +37,6 @@ export interface ProgramState {
   verifierPreprocessingBytes: Uint8Array | null
   verifyResult: { valid: boolean; elapsed: number } | null
   lastProof: ProofSummary | null
-}
-
-export interface ProgramFiles {
-  program: string
-  elf: string
 }
 
 export type WorkerRequest =
