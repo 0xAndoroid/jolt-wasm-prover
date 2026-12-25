@@ -22,23 +22,23 @@ async function run() {
     );
 
     const output = page.locator('#page-sha2 .output');
-    await output.evaluate(el => el.textContent = '');
     await page.click('#page-sha2 .prove-btn');
 
     const result = await output.evaluateHandle(
         (el) => new Promise((resolve) => {
             const obs = new MutationObserver(() => {
-                const m = el.textContent.match(/Proof generated in ([\d.]+)s/);
+                const m = el.textContent.match(/Proof generated in ([\d.]+) s/);
                 if (m) { obs.disconnect(); resolve(m[1]); }
             });
             obs.observe(el, { childList: true, characterData: true, subtree: true });
-            const m = el.textContent.match(/Proof generated in ([\d.]+)s/);
+            const m = el.textContent.match(/Proof generated in ([\d.]+) s/);
             if (m) { obs.disconnect(); resolve(m[1]); }
         }),
     );
     const seconds = Number(await result.jsonValue());
     process.stderr.write(`Proof generated in ${seconds.toFixed(2)}s\n`);
 
+    await page.click('.details-toggle');
     const [download] = await Promise.all([
         page.waitForEvent('download', { timeout: 30000 }),
         page.click('#page-sha2 .trace-btn'),

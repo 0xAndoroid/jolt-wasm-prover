@@ -38,10 +38,11 @@ static output is uploaded.
    → `https://preview.jolt-wasm-prover.pages.dev`. `_headers` applies there too, so the
    GPU path works on the preview; check it in a WebGPU browser before promoting.
 8. Production: `npx wrangler pages deploy frontend/dist --project-name=jolt-wasm-prover`
-9. Post-deploy: open https://jolt.rs in a WebGPU browser (Chrome, Safari 26+): the header
-   selector shows **GPU** selected with no "GPU unavailable" line; Generate Proof on SHA-256
-   → proof row badge `GPU`, Verify Proof → `Valid`; switch to **CPU only** and repeat.
-   In a browser without WebGPU the selector lands on CPU and shows the reason.
+9. Post-deploy: open https://jolt.rs in a WebGPU browser (Chrome, Safari 26+): the selector
+   beside the button shows **GPU + CPU** selected with no note under it; **Generate proof** on
+   SHA-256 → result badge `GPU + CPU`, **Verify proof** → `Proof is valid`; switch to
+   **CPU only** and repeat. In a browser without WebGPU the selector lands on **CPU only**, with
+   a note under it and the technical reason under Details.
    Console clean in an Incognito window (extensions inject styles and trip the CSP).
 
 ## First-time setup
@@ -65,7 +66,7 @@ frontend/dist/
 ├── gpu-proxy.js          ← module Worker owning the GPUDevice
 ├── wgsl/                 ← fp128 library, commit/ and digit_range/ kernels
 ├── *.bin, *.elf          ← preprocessing artifacts + guest ELFs (~2.3 MB)
-└── favicon.png, jolt_alpha.png, og-image.png
+└── favicon.png, apple-touch-icon.png, jolt_alpha.png, og-image.png
 ```
 
 Total ~26 MB; the per-file cap is 25 MiB (`build-pages.sh` enforces it), 20k files.
@@ -79,7 +80,7 @@ so the local smoke exercises the production policy:
 |--------|-------|-----|
 | Cross-Origin-Opener-Policy | same-origin | SharedArrayBuffer (wasm threads) |
 | Cross-Origin-Embedder-Policy | require-corp | SharedArrayBuffer |
-| Content-Security-Policy | `default-src 'self'`, `script-src 'self' 'wasm-unsafe-eval'` + CF insights, `worker-src 'self' blob:`, `connect-src 'self'` + CF insights, Google Fonts | wasm + both Workers (`worker.js`, `gpu-proxy.js`) + `wgsl/` fetches are same-origin |
+| Content-Security-Policy | `default-src 'self'`, `script-src 'self' 'wasm-unsafe-eval'` + CF insights, `worker-src 'self' blob:`, `connect-src 'self'` + CF insights | wasm + both Workers (`worker.js`, `gpu-proxy.js`) + `wgsl/` fetches are same-origin |
 | X-Content-Type-Options | nosniff | Prevent MIME sniffing |
 | X-Frame-Options | DENY | Prevent iframe embedding |
 

@@ -34,9 +34,9 @@ async function run() {
 
     const proveResult = await page.waitForFunction(
         () => {
-            const status = document.querySelector('#status');
+            const problem = document.querySelector('#page-sha2 .trouble');
             const output = document.querySelector('#page-sha2 .output');
-            if (status?.classList.contains('error')) return 'ERROR: ' + status.textContent;
+            if (problem) return 'ERROR: ' + problem.textContent;
             if (output?.textContent?.match(/Proof generated in/)) return 'PROVED';
             return null;
         },
@@ -52,7 +52,7 @@ async function run() {
     }
 
     await page.waitForFunction(
-        () => !document.querySelector('#page-sha2 .prove-btn')?.hasAttribute('disabled'),
+        () => !document.querySelector('#page-sha2 .prove-btn')?.matches('[aria-disabled="true"]'),
         undefined,
         { timeout: TIMEOUT },
     );
@@ -64,18 +64,12 @@ async function run() {
 
     const verifyResult = await page.waitForFunction(
         () => {
-            const status = document.querySelector('#status');
-
+            const problem = document.querySelector('#page-sha2 .trouble');
             const output = document.querySelector('#page-sha2 .output');
             const text = output?.textContent || '';
-            if (text.includes('Result: VALID')) return 'VALID';
-            if (text.includes('Result: INVALID')) return 'INVALID';
-            if (status?.classList.contains('error')) {
-                const walker = document.createTreeWalker(status, NodeFilter.SHOW_TEXT);
-                let fullText = '';
-                while (walker.nextNode()) fullText += walker.currentNode.textContent;
-                return 'ERROR: ' + fullText.trim();
-            }
+            if (text.includes('Proof is valid')) return 'VALID';
+            if (text.includes('Proof is not valid')) return 'INVALID';
+            if (problem) return 'ERROR: ' + problem.textContent;
             return null;
         },
         undefined,

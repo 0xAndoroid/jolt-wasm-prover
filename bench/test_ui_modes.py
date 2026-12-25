@@ -23,8 +23,8 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-PANEL = "[role=tabpanel][data-state=active]"
-SHA_RE = re.compile(r"Proof SHA-256: ([0-9a-f]{64})")
+PANEL = "[role=tabpanel]"
+SHA_RE = re.compile(r"Proof file hash: ([0-9a-f]{64})")
 
 DEAD_PROXY_JS = """
 async ({ iters }) => {
@@ -78,6 +78,10 @@ def checked_label(page):
     return mode_button(page, pressed=True).inner_text().strip()
 
 
+def open_details(page):
+    page.get_by_role("button", name="Details").click()
+
+
 def check_cpu_switch(browser, url):
     page = browser.new_page()
     page.add_init_script("""
@@ -98,7 +102,8 @@ def check_cpu_switch(browser, url):
     generate = page.locator(f"{PANEL} .prove-btn")
     check(generate.is_disabled(), "Generate waits for the CPU mode acknowledgement")
     page.evaluate("window.ackCpu()")
-    mode_button(page, name="CPU only", pressed=True).wait_for()
+    wait_ready(page)
+    check(checked_label(page) == "CPU only", "CPU mode selected")
     check(generate.is_enabled(), "Generate available in CPU mode")
     page.close()
 
@@ -165,6 +170,7 @@ def gpu_page(browser, url, *, fail_shader=False):
 
 def check_shader_failure(browser, url):
     page = gpu_page(browser, url, fail_shader=True)
+    open_details(page)
     check(
         "503" in page.get_by_text("GPU unavailable:").inner_text(), "shader failure before device acquisition"
     )
@@ -175,6 +181,7 @@ def check_shader_failure(browser, url):
 def check_gpu_reenable(browser, url):
     page = gpu_page(browser, url)
     check(checked_label(page).startswith("GPU"), "GPU enabled from saved CPU mode")
+    open_details(page)
     with page.expect_download() as trace:
         page.locator(f"{PANEL} .trace-btn").click()
     check(json.loads(trace.value.path().read_text(encoding="utf-8"))["stage2"], "GPU includes stage 2")
@@ -234,6 +241,7 @@ def check_trace_during_load(browser, url):
     page.goto(url, wait_until="domcontentloaded")
     wait_ready(page)
     page.locator("#sha2-message").fill("a")
+    open_details(page)
     with page.expect_console_message(lambda msg: msg.text == "held reply 1: error"):
         page.locator(f"{PANEL} .trace-btn").click()
     generate = page.locator(f"{PANEL} .prove-btn")
@@ -244,19 +252,170 @@ def check_trace_during_load(browser, url):
     check(generate.is_disabled() and mode_button(page, name="GPU").is_disabled(), "load still owns controls")
     check(not page.evaluate("proves.length"), "no dispatch before load acknowledgement")
     page.evaluate("replies.shift()()")
-    page.locator("#status.proving").wait_for()
+    page.wait_for_function("() => proves.length")
     check(page.evaluate("proves") == [["sha2", list(b"a")]], "Generate dispatched once after trace failure")
     page.close()
 
 
+def mock_worker_page(browser, url):
+    """Every reply waits for `answer(overrides)`; `asked` lists the requests."""
+    page = browser.new_page()
+    page.add_init_script("""
+        window.asked = [];
+        window.Worker = class {
+            constructor() {
+                window.answer = (overrides) => {
+                    const {type, data} = asked.at(-1);
+                    const reply = {
+                        'load-program': {type: 'program-loaded', program: data.program},
+                        prove: {
+                            type: 'prove-done', program: data.program, proof: new Uint8Array(8), proofSize: 8,
+                            numCycles: 1, paddedCycles: 1024, traceMs: 1, setupMs: 1, proveMs: 1, elapsed: 3,
+                            gpuStatus: 'ok', gpuCommit: '', gpuDigitRange: '', gpuStage2: '', peakMemory: 1,
+                        },
+                        verify: {type: 'verify-done', program: data.program, valid: true, elapsed: 1},
+                    }[type];
+                    this.onmessage({data: {...reply, ...overrides}});
+                };
+            }
+            postMessage(message) {
+                if (message.type === 'init') this.onmessage({data: {type: 'init-done', gpu: {status: 'ok'}}});
+                else asked.push(message);
+            }
+            terminate() {}
+        };
+    """)
+    page.goto(url, wait_until="domcontentloaded")
+    wait_ready(page)
+    return page
+
+
+def answer(page, request, overrides=None):
+    page.wait_for_function("(type) => asked.at(-1)?.type === type", arg=request)
+    page.evaluate("(overrides) => { answer(overrides); asked.push({}); }", overrides or {})
+
+
+def check_inputs(browser, url):
+    page = mock_worker_page(browser, url)
+    generate = page.locator(f"{PANEL} .prove-btn")
+    message = page.locator("#sha2-message")
+    message.fill("x" * 2049)
+    page.get_by_text("1 byte too long. The limit is 2,048 bytes.").wait_for()
+    check(generate.is_disabled(), "a message over the limit cannot be proved")
+    message.fill("my own text")
+    select_tab(page, "Keccak Chain")
+    iterations = page.locator("#keccak-iters")
+    iterations.fill("")
+    page.get_by_text("Enter a whole number from 1 to 100.").wait_for()
+    check(iterations.input_value() == "" and generate.is_disabled(), "a cleared number stays empty")
+    select_tab(page, "SHA-256")
+    check(message.input_value() == "my own text", "the message survives a change of program")
+    generate.click()
+    answer(page, "load-program")
+    page.wait_for_function("() => asked.at(-1).type === 'prove'")
+    check(
+        page.evaluate("asked.at(-1).data.input") == list(b"my own text"), "the message in the box is proved"
+    )
+    page.close()
+
+
+def check_result(browser, url):
+    page = mock_worker_page(browser, url)
+    shown = page.locator(f"{PANEL} .view:not([inert]) .result")
+    generate = page.locator(f"{PANEL} .prove-btn")
+    generate.focus()
+    page.keyboard.press("Enter")
+    answer(page, "load-program")
+    page.get_by_role("heading", name="Proving SHA-256").wait_for()
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => asked.at(-1).type === 'prove'")
+    check(
+        page.evaluate("asked.filter((m) => m.type === 'prove').length") == 1, "a second press starts nothing"
+    )
+    select_tab(page, "Keccak Chain")
+    page.get_by_text("Waiting for SHA-256 to finish.").wait_for()
+    check(generate.is_disabled() and not shown.count(), "another program waits and shows no progress")
+    select_tab(page, "SHA-256")
+    primary = page.locator(f"{PANEL} .primary")
+    primary.focus()
+    answer(page, "prove")
+    page.get_by_role("heading", name="Proof generated").wait_for()
+    page.keyboard.press("Enter")
+    answer(page, "verify", {"valid": False})
+    page.get_by_role("heading", name="Proof is not valid").wait_for()
+    check(page.locator("#status.ready").count() == 1, "an invalid proof leaves the prover ready")
+    check(primary.evaluate("(e) => e === document.activeElement"), "the pressed button keeps the focus")
+    page.locator("#sha2-message").fill("something else")
+    page.get_by_role("heading", name="This result is for the previous message").wait_for()
+    check(page.locator(f"{PANEL} .verify-btn").count() == 0, "only the shown input can be verified")
+    page.locator("#sha2-message").fill("Hello, world!")
+    page.get_by_role("heading", name="Proof is not valid").wait_for()
+    generate.click()
+    answer(page, "prove", {"type": "error", "request": "prove", "error": "raw failure"})
+    page.locator(PANEL).get_by_text("Could not generate the proof. Try again.").wait_for()
+    open_details(page)
+    page.get_by_text("Error: raw failure").wait_for()
+    check(generate.is_enabled(), "a failed proof can be tried again")
+    page.close()
+
+
+def check_messages(browser, url):
+    page = mock_worker_page(browser, url)
+    generate = page.locator(f"{PANEL} .prove-btn")
+    subject = page.locator(f"{PANEL} .subject")
+    page.locator("#sha2-message").fill("one\ntwo\n" * 40)
+    generate.click()
+    page.locator("#status.proving").wait_for()
+    answer(page, "load-program")
+    answer(page, "prove")
+    page.get_by_role("heading", name="Proof generated").wait_for()
+    check(subject.bounding_box()["height"] < 30, "a message with line breaks stays on one line")
+    page.locator("#sha2-message").fill(" \n ")
+    generate.click()
+    subject.get_by_text("Blank message").wait_for()
+
+    stopped = page.locator(PANEL).get_by_text(re.compile("^The GPU stopped responding"))
+    gpu = {"status": "unavailable", "reason": "dead proxy"}
+    answer(page, "prove", {"type": "error", "request": "prove", "error": "gpu proxy", "gpu": gpu})
+    page.get_by_text("Try again: proofs now run on the CPU.").first.wait_for()
+    check(stopped.count() == 1, "the lost GPU is reported once")
+    generate.click()
+    stopped.get_by_text("so proofs run on the CPU").wait_for()
+    check(stopped.count() == 1, "the note returns when the message is gone")
+    answer(page, "prove")
+    page.get_by_role("heading", name="Proof generated").wait_for()
+
+    select_tab(page, "ECDSA")
+    generate.click()
+    answer(page, "load-program", {"type": "error", "error": "unreachable", "trapped": "ecdsa"})
+    crash = page.locator(f"{PANEL} .view:not([inert]) .trouble")
+    for name in ("ECDSA", "Keccak Chain", "SHA-256"):
+        select_tab(page, name)
+        check(
+            "The prover crashed" in crash.inner_text() and crash.get_by_role("button").is_enabled(),
+            f"{name} reports the crash and offers the reload",
+        )
+    check(page.locator(f"{PANEL} .view:not([inert]) .result").count() == 1, "a finished result stays")
+    page.close()
+
+
+def check_unsupported(browser, url):
+    page = browser.new_page()
+    page.add_init_script("Object.defineProperty(window, 'crossOriginIsolated', {value: false})")
+    page.goto(url, wait_until="domcontentloaded")
+    page.get_by_role("heading", name="This browser cannot run the prover").wait_for()
+    check(page.locator("button, input, textarea").count() == 0, "an unsupported browser gets no controls")
+    page.close()
+
+
 def prove(page):
-    seen = len(SHA_RE.findall(page.locator(f"{PANEL} .output").inner_text()))
+    seen = len(SHA_RE.findall(page.locator(f"{PANEL} .output").text_content()))
     page.locator(f"{PANEL} .prove-btn").click()
     page.wait_for_function(
-        f"(n) => (document.querySelector('{PANEL} .output')?.innerText.match(/Proof SHA-256: [0-9a-f]{{64}}/g) || []).length > n",
+        f"(n) => (document.querySelector('{PANEL} .output')?.textContent.match(/Proof file hash: [0-9a-f]{{64}}/g) || []).length > n",
         arg=seen,
     )
-    sha = SHA_RE.findall(page.locator(f"{PANEL} .output").inner_text())[-1]
+    sha = SHA_RE.findall(page.locator(f"{PANEL} .output").text_content())[-1]
     mode = page.locator(f"{PANEL} [data-proof-mode]").get_attribute("data-proof-mode")
     return sha, mode
 
@@ -264,9 +423,9 @@ def prove(page):
 def verify(page, label):
     panel = page.locator(PANEL)
     panel.locator(".verify-btn").click()
-    result = panel.get_by_text(re.compile(r"^(Valid|Invalid)$"))
+    result = panel.get_by_role("heading", name=re.compile(r"^Proof is (not )?valid$"))
     result.wait_for()
-    check(result.inner_text() == "Valid", f"{label}: proof verified in the UI")
+    check(result.inner_text() == "Proof is valid", f"{label}: proof verified in the UI")
 
 
 def select_tab(page, name):
@@ -406,6 +565,10 @@ def main():
         browser.close()
 
         browser = p.chromium.launch(headless=True)
+        check_inputs(browser, args.url)
+        check_result(browser, args.url)
+        check_messages(browser, args.url)
+        check_unsupported(browser, args.url)
         check_cpu_switch(browser, args.url)
         check_shader_failure(browser, args.url)
         check_gpu_reenable(browser, args.url)
@@ -417,7 +580,7 @@ def main():
         wait_ready(page)
         check(checked_label(page) == "CPU only", "chromium without an adapter lands on CPU")
         check(mode_button(page, name="GPU").is_disabled(), "GPU segment disabled")
-        reason = page.locator("text=GPU unavailable").inner_text()
+        reason = page.locator("text=GPU unavailable").text_content()
         check(bool(reason), f"reason shown: {reason}")
         shoot(page, args.shots, "chromium")
         page.close()

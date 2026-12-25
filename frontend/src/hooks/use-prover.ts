@@ -1,452 +1,312 @@
-import { useState, useRef, useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { CACHE_BUST, MODE_NAMES, MODE_STORAGE_KEY, PROGRAMS, PROGRAM_NAMES } from '@/lib/constants'
+import {
+  formatCount,
+  formatKilobytes,
+  formatMegabytes,
+  formatMillis,
+  formatSeconds,
+  formatSteps,
+  hex,
+} from '@/lib/format'
+import { NOT_STARTED, STOPPED, TIMINGS_FAILED, crashed, explain } from '@/lib/problems'
+import { fetchProgramFiles } from '@/lib/program-files'
+import { ProverError } from '@/lib/prover-error'
+import { proveInput, sha256, subjectOf } from '@/lib/programs'
+import type { Inputs } from '@/lib/programs'
 import type {
+  GpuInfo,
   ProgramName,
   ProgramState,
-  AppStatus,
-  WorkerResponse,
-  GpuInfo,
+  ProveDone,
   ProveMode,
+  Running,
+  Step,
+  WorkerResponse,
 } from '@/lib/types'
-import {
-  PROGRAMS,
-  CACHE_BUST,
-  SHA2_MAX_BYTES,
-  ECDSA_TEST_VECTOR,
-  MODE_STORAGE_KEY,
-} from '@/lib/constants'
-import { fetchProgramFiles } from '@/lib/program-files'
 import { WorkerClient } from '@/lib/worker-client'
 
+type Session = 'unsupported' | 'starting' | 'ready' | 'switching'
+
 interface ProverState {
-  status: AppStatus | 'switching'
-  statusText: string
-  wasmReady: boolean
-  programStates: Record<ProgramName, ProgramState>
-  outputLogs: Record<ProgramName, string>
+  session: Session
+  // Set once the prover is dead: why, and that the page has to be reloaded.
+  ended: string | null
+  running: Running | null
+  programs: Record<ProgramName, ProgramState>
   gpu: GpuInfo | null
-  mode: ProveMode
-  // Why the GPU is not selectable (null when it is).
-  modeReason: string | null
+  // The GPU passed its self-test at some point in this session.
+  gpuWorked: boolean
+  // null until the first GPU check ends.
+  mode: ProveMode | null
+  timings: 'idle' | 'saving' | 'failed'
+  // For screen readers: the last step, result or problem.
+  announcement: string
 }
 
-function initialProgramStates(): Record<ProgramName, ProgramState> {
-  const states = {} as Record<ProgramName, ProgramState>
-  for (const p of PROGRAMS) {
-    states[p] = {
-      loadState: 'idle',
-      proofBytes: null,
-      programIoBytes: null,
-      verifierPreprocessingBytes: null,
-      verifyResult: null,
-      lastProof: null,
-    }
-  }
-  return states
-}
+const EMPTY: ProgramState = { subject: null, proof: null, verdict: null, problem: null, log: [] }
 
-async function sha256Digest(bytes: Uint8Array): Promise<Uint8Array> {
-  const hashBuffer = await crypto.subtle.digest('SHA-256', bytes.buffer as ArrayBuffer)
-  return new Uint8Array(hashBuffer)
-}
+export const proofMode = (proof: ProveDone): ProveMode => (proof.gpuStatus === 'ok' ? 'gpu' : 'cpu')
 
-const hex = (bytes: Uint8Array) =>
-  Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-
-function storedMode(): ProveMode | null {
-  const v = localStorage.getItem(MODE_STORAGE_KEY)
-  return v === 'gpu' || v === 'cpu' ? v : null
-}
-
-function gpuState(gpu: GpuInfo): Pick<ProverState, 'gpu' | 'mode' | 'modeReason'> {
+function gpuState(prev: ProverState, gpu: GpuInfo): Pick<ProverState, 'gpu' | 'gpuWorked' | 'mode'> {
   const ok = gpu.status === 'ok'
-  const chosenOff = gpu.status === 'disabled'
-  return {
-    gpu,
-    mode: ok ? 'gpu' : 'cpu',
-    modeReason: ok || chosenOff ? null : (gpu.reason ?? gpu.status),
-  }
+  return { gpu, gpuWorked: prev.gpuWorked || ok, mode: ok ? 'gpu' : 'cpu' }
 }
 
-const ms = (v: number) => `${Math.round(v)} ms`
+// Why proofs run on the CPU although nobody chose it.
+function noteOf({ gpu, gpuWorked }: ProverState): string | null {
+  if (!gpu || gpu.status === 'ok' || gpu.status === 'disabled') return null
+  if (gpuWorked) return 'The GPU stopped responding, so proofs run on the CPU.'
+  if (gpu.status === 'unavailable') return 'No GPU access in this browser, so proofs run on the CPU.'
+  return 'The GPU failed its test in this browser, so proofs run on the CPU.'
+}
 
-// No restart: terminating worker.js also terminates its GPU proxy, which
-// crashes WebKit (see dropDeadProxy in worker.js).
-const PROVER_TRAP_TEXT =
-  'The prover crashed — browser memory or stack limits are the likely cause on phones. Reload the page to try again; CPU-only mode or a desktop browser may help.'
+function patchProgram(prev: ProverState, program: ProgramName, patch: Partial<ProgramState>) {
+  return { ...prev.programs, [program]: { ...prev.programs[program], ...patch } }
+}
+
+function proofLog(proof: ProveDone): string[] {
+  const stage = (name: string, json: string) =>
+    json ? [`${name}: ${formatMillis((JSON.parse(json) as { total_ms: number }).total_ms)}`] : []
+  return [
+    `Proof generated in ${formatSeconds(proof.elapsed)}`,
+    `Trace: ${formatSeconds(proof.traceMs)}`,
+    `Akita setup: ${formatSeconds(proof.setupMs)}`,
+    `Proving: ${formatSeconds(proof.proveMs)}`,
+    `Mode: ${MODE_NAMES[proofMode(proof)]}`,
+    ...stage('Commit', proof.gpuCommit),
+    ...stage('Digit range', proof.gpuDigitRange),
+    ...stage('Stage 2', proof.gpuStage2),
+    ...(proof.numCycles == null ? [] : [`RISC-V cycles: ${formatCount(proof.numCycles)}`]),
+    ...(proof.paddedCycles == null ? [] : [`Padded trace length: ${formatSteps(proof.paddedCycles)}`]),
+    `Proof size: ${formatKilobytes(proof.proofSize)}`,
+    ...(proof.peakMemory == null ? [] : [`Peak memory: ${formatMegabytes(proof.peakMemory)}`]),
+  ]
+}
+
+function save(trace: string) {
+  const url = URL.createObjectURL(new Blob([trace], { type: 'application/json' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `jolt-timings-${Date.now()}.json`
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+export type Prover = ReturnType<typeof useProver>
 
 export function useProver() {
   const [state, setState] = useState<ProverState>({
-    status: crossOriginIsolated ? 'loading' : 'error',
-    statusText: crossOriginIsolated
-      ? `Initializing WASM (${Math.min(navigator.hardwareConcurrency || 6, 8)} threads)...`
-      : 'This page requires SharedArrayBuffer support. Please open in Chrome or Safari.',
-    wasmReady: false,
-    programStates: initialProgramStates(),
-    outputLogs: { sha2: '', ecdsa: '', keccak: '' },
+    session: crossOriginIsolated ? 'starting' : 'unsupported',
+    ended: null,
+    running: null,
+    programs: { sha2: EMPTY, keccak: EMPTY, ecdsa: EMPTY },
     gpu: null,
-    mode: 'cpu',
-    modeReason: null,
+    gpuWorked: false,
+    mode: null,
+    timings: 'idle',
+    announcement: '',
   })
-
-  const [traceError, setTraceError] = useState('')
   const clientRef = useRef<WorkerClient | null>(null)
-  const pendingLoad = useRef<{
-    name: ProgramName
-    resolve: (ready: boolean) => void
-  } | null>(null)
 
-  const log = useCallback((program: ProgramName, msg: string) => {
-    setState((prev) => ({
-      ...prev,
-      outputLogs: {
-        ...prev.outputLogs,
-        [program]: prev.outputLogs[program] + msg + '\n',
-      },
-    }))
-    console.log(`[${program}] ${msg}`)
+  const log = useCallback((program: ProgramName, text: string, error = false) => {
+    setState((prev) => {
+      const lines = prev.programs[program].log
+      return {
+        ...prev,
+        programs: patchProgram(prev, program, { log: [...lines, { id: lines.length, text, error }] }),
+      }
+    })
+    console.log(`[${program}] ${text}`)
   }, [])
 
-  const setStatus = useCallback((statusText: string, status: ProverState['status']) => {
-    if (!clientRef.current) return
-    setState((prev) => ({ ...prev, status, statusText }))
-  }, [])
+  // No restart: terminating worker.js also terminates its GPU proxy, which
+  // crashes WebKit (see dropDeadProxy in worker.js).
+  const die = useCallback(
+    (failed: readonly ProgramName[], error: string, reasonOf: (prev: ProverState) => string) => {
+      clientRef.current = null
+      for (const program of failed) log(program, `Error: ${error}`, true)
+      setState((prev) => {
+        const ended = reasonOf(prev)
+        return { ...prev, ended, running: null, timings: 'idle', announcement: ended }
+      })
+    },
+    [log],
+  )
 
   const handleMessage = useCallback(
     (msg: WorkerResponse) => {
       if (!clientRef.current) return
+      if (msg.type === 'init-done' || msg.type === 'gpu-status') {
+        setState((prev) => ({
+          ...prev,
+          session: msg.type === 'init-done' || prev.session === 'switching' ? 'ready' : prev.session,
+          ...gpuState(prev, msg.gpu),
+        }))
+      }
       if (msg.type === 'error') {
-        const { gpu, trapped } = msg
-        if (msg.request === 'get-trace' && !trapped) {
-          setTraceError(`Trace download failed: ${msg.error}`)
-          return
-        }
-        pendingLoad.current?.resolve(false)
-        if (trapped) clientRef.current = null
-        if (typeof trapped === 'string') log(trapped, `Error: ${msg.error}`)
-        setState((prev) => ({
-          ...prev,
-          status: 'error',
-          statusText: trapped ? PROVER_TRAP_TEXT : 'Error: ' + msg.error,
-          ...(trapped && { wasmReady: false }),
-          ...(gpu ? gpuState(gpu) : {}),
-        }))
-        return
-      }
-
-      if (msg.type === 'init-done') {
-        setState((prev) => ({
-          ...prev,
-          wasmReady: true,
-          status: 'ready',
-          statusText: 'Ready',
-          programStates: initialProgramStates(),
-          ...gpuState(msg.gpu),
-        }))
-        return
-      }
-
-      if (msg.type === 'gpu-status') {
-        setState((prev) => ({
-          ...prev,
-          ...(prev.status === 'switching' && { status: 'ready', statusText: 'Ready' }),
-          ...gpuState(msg.gpu),
-        }))
-        return
-      }
-
-      if (msg.type === 'program-loaded') {
-        if (pendingLoad.current?.name === msg.program) pendingLoad.current.resolve(true)
-        return
-      }
-
-      if (msg.type === 'trace') {
-        setTraceError('')
-        const blob = new Blob([msg.trace], { type: 'application/json' })
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = `jolt-trace-${Date.now()}.json`
-        a.click()
-        URL.revokeObjectURL(url)
-        return
-      }
-
-      if (msg.type === 'prove-done') {
-        const p = msg.program
-        const mode: ProveMode = msg.gpuStatus === 'ok' ? 'gpu' : 'cpu'
-        const stage = (json: string): number | undefined =>
-          json ? (JSON.parse(json) as { total_ms: number }).total_ms : undefined
-        const lastProof = {
-          mode,
-          proveMs: msg.proveMs,
-          totalMs: msg.elapsed,
-          commitMs: stage(msg.gpuCommit),
-          digitRangeMs: stage(msg.gpuDigitRange),
-          stage2Ms: stage(msg.gpuStage2),
-        }
-        setState((prev) => ({
-          ...prev,
-          status: 'ready',
-          statusText: 'Proof generated!',
-          programStates: {
-            ...prev.programStates,
-            [p]: {
-              ...prev.programStates[p],
-              proofBytes: msg.proof,
-              programIoBytes: msg.programIo,
-              verifierPreprocessingBytes: msg.verifierPreprocessing,
-              verifyResult: null,
-              lastProof,
-            },
-          },
-        }))
-        log(p, `Proof generated in ${(msg.elapsed / 1000).toFixed(2)}s`)
-        log(
-          p,
-          `  trace ${(msg.traceMs / 1000).toFixed(2)}s · Akita setup ${(msg.setupMs / 1000).toFixed(2)}s · prove ${(msg.proveMs / 1000).toFixed(2)}s`,
-        )
-        log(
-          p,
-          `  mode ${mode.toUpperCase()}` +
-            (lastProof.commitMs == null ? '' : ` · commit ${ms(lastProof.commitMs)}`) +
-            (lastProof.digitRangeMs == null ? '' : ` · digit range ${ms(lastProof.digitRangeMs)}`) +
-            (lastProof.stage2Ms == null ? '' : ` · stage 2 ${ms(lastProof.stage2Ms)}`),
-        )
-        void sha256Digest(msg.proof).then((d) => {
-          log(p, `Proof SHA-256: ${hex(d)}`)
-        }).catch((error: unknown) => {
-          log(p, `Proof digest failed: ${String(error)}`)
+        die(PROGRAMS, msg.error, (prev) => {
+          if (msg.trapped) return crashed(prev.mode ?? 'gpu')
+          return prev.session === 'starting' ? NOT_STARTED : STOPPED
         })
-        if (msg.numCycles != null)
-          log(p, `RISC-V cycles: ${msg.numCycles.toLocaleString()}`)
-        log(p, `Proof size: ${(msg.proofSize / 1024).toFixed(2)} KB`)
-        if (msg.paddedCycles != null)
-          log(p, `Padded trace length: 2^${Math.log2(msg.paddedCycles)}`)
-        if (msg.peakMemory != null)
-          log(
-            p,
-            `Peak WASM memory: ${(msg.peakMemory / 1024 / 1024).toFixed(0)} MB`,
-          )
-        return
-      }
-
-      if (msg.type === 'verify-done') {
-        const p = msg.program
-        setState((prev) => ({
-          ...prev,
-          status: msg.valid ? 'ready' : 'error',
-          statusText: msg.valid ? 'Verification passed!' : 'Verification failed!',
-          programStates: {
-            ...prev.programStates,
-            [p]: {
-              ...prev.programStates[p],
-              verifyResult: { valid: msg.valid, elapsed: msg.elapsed },
-            },
-          },
-        }))
-        log(p, `Verification completed in ${(msg.elapsed / 1000).toFixed(2)}s`)
-        log(p, `Result: ${msg.valid ? 'VALID' : 'INVALID'}`)
       }
     },
-    [log],
+    [die],
   )
 
   useEffect(() => {
     if (!crossOriginIsolated) return () => {}
 
-    const client = new WorkerClient(handleMessage, (e) => {
-      pendingLoad.current?.resolve(false)
-      const msg = e.message || 'Failed to load WASM module. Run: wasm-pack build --release --target web'
-      setStatus(msg, 'error')
-      console.error(e)
-    })
+    const client = new WorkerClient(handleMessage)
     clientRef.current = client
-
-    const numThreads = Math.min(navigator.hardwareConcurrency || 6, 8)
-    const gpu = storedMode() !== 'cpu'
-    client.send({ type: 'init', data: { numThreads, cacheBust: CACHE_BUST, gpu } })
-
+    client.send({
+      type: 'init',
+      data: {
+        numThreads: Math.min(navigator.hardwareConcurrency || 6, 8),
+        cacheBust: CACHE_BUST,
+        gpu: localStorage.getItem(MODE_STORAGE_KEY) !== 'cpu',
+      },
+    })
     return () => {
       clientRef.current = null
-      pendingLoad.current?.resolve(false)
       client.terminate()
     }
-  }, [handleMessage, setStatus])
+  }, [handleMessage])
 
-  const loadProgram = useCallback(
-    async (name: ProgramName) => {
+  // Runs one job of `program` and reports whatever stops it on that program.
+  const run = useCallback(
+    async (
+      program: ProgramName,
+      patch: Partial<ProgramState>,
+      job: (client: WorkerClient, enter: (step: Step, announcement: string) => void) => Promise<void>,
+    ) => {
       const client = clientRef.current
-      if (!client) return false
-
+      if (!client) return
+      let current: Step = 'loading'
       setState((prev) => ({
         ...prev,
-        programStates: {
-          ...prev.programStates,
-          [name]: { ...prev.programStates[name], loadState: 'loading' },
-        },
+        programs: patchProgram(prev, program, { ...patch, verdict: null, problem: null }),
       }))
-
-      log(name, 'Loading preprocessing...')
-      setStatus(`Loading ${name} preprocessing...`, 'loading')
-
-      const [program, elf] = await fetchProgramFiles(name)
-      if (clientRef.current !== client) return false
-      log(
-        name,
-        `Program preprocessing: ${(program.byteLength / 1024 / 1024).toFixed(2)} MB`,
-      )
-      log(name, `Guest ELF: ${(elf.byteLength / 1024).toFixed(2)} KB`)
-      log(name, 'Initializing prover...')
-      client.send(
-        {
-          type: 'load-program',
-          data: {
-            program: name,
-            programPreprocessing: program,
-            elfBytes: elf,
-          },
-        },
-        [program, elf],
-      )
-      return new Promise<boolean>((resolve) => {
-        pendingLoad.current = { name, resolve }
-      })
-    },
-    [log, setStatus],
-  )
-
-  const ensureProgramLoaded = useCallback(
-    async (name: ProgramName): Promise<boolean> => {
-      const currentState = state.programStates[name]
-      if (!currentState) return false
-
-      if (currentState.loadState === 'ready') return true
-      // Treat 'loading' same as 'idle' — loadState can be stale after HMR/StrictMode
-      // re-mount where the worker was recreated but state was preserved.
-      let ready = false
       try {
-        ready = await loadProgram(name)
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e)
-        setStatus(`Error: ${msg}`, 'error')
-        log(name, `Error: ${msg}`)
+        await job(client, (step, announcement) => {
+          current = step
+          setState((prev) => ({
+            ...prev,
+            running: { program, step, since: performance.now() },
+            announcement,
+          }))
+        })
+      } catch (error) {
+        if (clientRef.current !== client) return
+        const text = error instanceof Error ? error.message : String(error)
+        if (error instanceof ProverError && error.reply.trapped) {
+          die([program], text, (prev) => crashed(prev.mode ?? 'gpu'))
+          return
+        }
+        log(program, `Error: ${text}`, true)
+        const gpu = error instanceof ProverError ? error.reply.gpu : undefined
+        const problem = explain(error, program, current)
+        setState((prev) => ({
+          ...prev,
+          ...(gpu && gpuState(prev, gpu)),
+          running: null,
+          programs: patchProgram(prev, program, { problem }),
+          announcement: problem.text,
+        }))
       }
-
-      pendingLoad.current = null
-      setState((prev) => ({
-        ...prev,
-        programStates: {
-          ...prev.programStates,
-          [name]: { ...prev.programStates[name], loadState: ready ? 'ready' : 'idle' },
-        },
-      }))
-      if (ready) log(name, 'Ready')
-      return ready
     },
-    [loadProgram, log, setStatus, state.programStates],
+    [die, log],
   )
 
-  const proveSha2 = useCallback(
-    async (message: string) => {
-      const input = new TextEncoder().encode(message)
-      if (input.length > SHA2_MAX_BYTES) {
-        log('sha2', `Message too large: ${input.length} bytes (max ${SHA2_MAX_BYTES})`)
-        return
-      }
-      setStatus('Loading...', 'loading')
-      if (!(await ensureProgramLoaded('sha2'))) return
-      setStatus('Proving...', 'proving')
-      log('sha2', `\nProving SHA-256 [${input.length} bytes]`)
-      clientRef.current?.send({
-        type: 'prove',
-        data: { program: 'sha2', input: Array.from(input) },
+  const generate = useCallback(
+    (program: ProgramName, inputs: Inputs) => {
+      const name = PROGRAM_NAMES[program]
+      const subject = subjectOf(program, inputs)
+      return run(program, { subject, proof: null }, async (client, enter) => {
+        if (!client.loaded.has(program)) {
+          enter('loading', 'Loading the program')
+          log(program, 'Loading the program')
+          const [data, elf] = await fetchProgramFiles(program)
+          if (clientRef.current !== client) return
+          log(program, `Program data: ${formatKilobytes(data.byteLength)}`)
+          log(program, `Guest ELF: ${formatKilobytes(elf.byteLength)}`)
+          await client.run(
+            { type: 'load-program', data: { program, programPreprocessing: data, elfBytes: elf } },
+            [data, elf],
+          )
+          if (clientRef.current !== client) return
+          client.loaded.add(program)
+          log(program, 'Program loaded')
+        }
+
+        enter('proving', `Proving ${name}`)
+        log(program, `\nProving ${name} (${subject.size})`)
+        const data = await proveInput(program, inputs)
+        if (clientRef.current !== client) return
+        const proof = await client.run({ type: 'prove', data })
+        if (clientRef.current !== client) return
+        setState((prev) => ({
+          ...prev,
+          running: null,
+          programs: patchProgram(prev, program, { proof }),
+          announcement: `Proof generated in ${formatSeconds(proof.elapsed)}`,
+        }))
+        for (const line of proofLog(proof)) log(program, line)
+        log(program, `Proof file hash: ${hex(await sha256(proof.proof))}`)
       })
     },
-    [ensureProgramLoaded, log, setStatus],
-  )
-
-  const proveEcdsa = useCallback(async () => {
-    setStatus('Loading...', 'loading')
-    if (!(await ensureProgramLoaded('ecdsa'))) return
-    setStatus('Proving...', 'proving')
-    log(
-      'ecdsa',
-      `\nProving secp256k1 ECDSA verify ("${ECDSA_TEST_VECTOR.message}", 1 signature, inline)`,
-    )
-    const { z, r, s, q } = ECDSA_TEST_VECTOR
-    clientRef.current?.send({ type: 'prove', data: { program: 'ecdsa', z, r, s, q } })
-  }, [ensureProgramLoaded, log, setStatus])
-
-  const proveKeccak = useCallback(
-    async (message: string, numIters: number) => {
-      if (numIters < 1 || numIters > 100) {
-        log('keccak', 'Iterations must be between 1 and 100')
-        return
-      }
-      setStatus('Loading...', 'loading')
-      const messageBytes = new TextEncoder().encode(message)
-      const input = await sha256Digest(messageBytes)
-      if (!(await ensureProgramLoaded('keccak'))) return
-      setStatus('Proving...', 'proving')
-      log('keccak', `\nProving Keccak chain("${message}", ${numIters} iters)`)
-      clientRef.current?.send({
-        type: 'prove',
-        data: { program: 'keccak', input: Array.from(input), numIters },
-      })
-    },
-    [ensureProgramLoaded, log, setStatus],
+    [log, run],
   )
 
   const verify = useCallback(
-    (program: ProgramName) => {
-      const ps = state.programStates[program]
-      if (!ps?.proofBytes || !ps?.programIoBytes || !ps?.verifierPreprocessingBytes) {
-        log(program, 'No proof to verify. Generate a proof first.')
-        return
-      }
-      setStatus('Verifying...', 'proving')
-      log(program, '\nStarting verification...')
-      clientRef.current?.send({
-        type: 'verify',
-        data: {
-          program,
-          proof: ps.proofBytes,
-          programIo: ps.programIoBytes,
-          verifierPreprocessing: ps.verifierPreprocessingBytes,
-        },
-      })
-    },
-    [state.programStates, log, setStatus],
+    (program: ProgramName, proof: ProveDone) =>
+      run(program, {}, async (client, enter) => {
+        enter('checking', 'Checking the proof')
+        log(program, '\nChecking the proof')
+        const { valid, elapsed } = await client.run({
+          type: 'verify',
+          data: {
+            program,
+            proof: proof.proof,
+            programIo: proof.programIo,
+            verifierPreprocessing: proof.verifierPreprocessing,
+          },
+        })
+        if (clientRef.current !== client) return
+        const result = valid ? 'Proof is valid' : 'Proof is not valid'
+        setState((prev) => ({
+          ...prev,
+          running: null,
+          programs: patchProgram(prev, program, { verdict: { valid, elapsed } }),
+          announcement: result,
+        }))
+        log(program, `Checked in ${formatSeconds(elapsed)}`)
+        log(program, result)
+      }),
+    [log, run],
   )
 
-  const downloadTrace = useCallback(() => {
-    clientRef.current?.send({ type: 'get-trace' })
+  const downloadTimings = useCallback(
+    async (program: ProgramName) => {
+      const client = clientRef.current
+      if (!client) return
+      setState((prev) => ({ ...prev, timings: 'saving' }))
+      try {
+        save(await client.trace())
+        setState((prev) => ({ ...prev, timings: 'idle' }))
+      } catch (error) {
+        log(program, `Error: ${error instanceof Error ? error.message : String(error)}`, true)
+        setState((prev) => ({ ...prev, timings: 'failed', announcement: TIMINGS_FAILED }))
+      }
+    },
+    [log],
+  )
+
+  const setMode = useCallback((mode: ProveMode) => {
+    localStorage.setItem(MODE_STORAGE_KEY, mode)
+    setState((prev) => ({ ...prev, session: 'switching', mode }))
+    clientRef.current?.send({ type: 'set-gpu', data: { enabled: mode === 'gpu' } })
   }, [])
 
-  const setMode = useCallback(
-    (mode: ProveMode) => {
-      localStorage.setItem(MODE_STORAGE_KEY, mode)
-      setStatus(mode === 'gpu' ? 'Enabling GPU...' : 'Disabling GPU...', 'switching')
-      clientRef.current?.send({ type: 'set-gpu', data: { enabled: mode === 'gpu' } })
-    },
-    [setStatus],
-  )
-
-  return {
-    status: state.status === 'switching' ? 'loading' as const : state.status,
-    statusText: state.statusText,
-    traceError,
-    wasmReady: state.wasmReady,
-    programStates: state.programStates,
-    outputLogs: state.outputLogs,
-    gpu: state.gpu,
-    mode: state.mode,
-    modeReason: state.modeReason,
-    setMode,
-    proveSha2,
-    proveEcdsa,
-    proveKeccak,
-    verify,
-    downloadTrace,
-  }
+  return { ...state, gpuNote: noteOf(state), generate, verify, downloadTimings, setMode }
 }

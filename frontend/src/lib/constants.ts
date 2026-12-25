@@ -1,9 +1,16 @@
-export const PROGRAMS = ['sha2', 'ecdsa', 'keccak'] as const
+// In the order the page shows them.
+export const PROGRAMS = ['sha2', 'keccak', 'ecdsa'] as const
+
+export const PROGRAM_NAMES = { sha2: 'SHA-256', keccak: 'Keccak Chain', ecdsa: 'ECDSA' }
+
+export const MODE_NAMES = { gpu: 'GPU + CPU', cpu: 'CPU only' }
 
 // Bump when artifacts in public/ change so cached copies are refetched.
 export const CACHE_BUST = 'v=3'
 
 export const SHA2_MAX_BYTES = 2048
+
+export const KECCAK_MAX_ITERATIONS = 100
 
 // One valid secp256k1 signature over z = SHA-256(message). Limbs are
 // little-endian u64 (limb 0 least significant); q = (x limbs 0..4, y limbs 4..8).

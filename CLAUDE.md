@@ -73,7 +73,7 @@ Install web tools with `npm ci --ignore-scripts --prefix frontend`; versions are
 `scripts/pre-commit.sh` dispatches each language script in `--staged` mode; irrelevant files and missing toolchains exit silently.
 The guest workspace is built only via `jolt build`. The default native pass excludes the WASM bindings, `wasm_tracing.rs`, GPU implementation modules, and reference-device modules. With the local overrides from `./setup-wasm-deps.sh` in Cargo.toml, the script also checks native device features and the full browser feature set on `wasm32-unknown-unknown` using `build-std`; otherwise it prints that scope as a skip. No WASM package is emitted.
 On the shared Mac Studio (ComputerName `PikaStudio`), each Clippy call first needs swap used under 8192M and a 1-minute load average under 36; a higher or unreadable reading refuses it.
-HTML integrity checks cover external assets except Google Fonts: its CSS varies by user agent and has no fixed SRI digest. Local asset names are hashed by Vite.
+HTML integrity checks cover external assets. Local asset names are hashed by Vite.
 Static checks do not generate or modify `pkg/`, preprocessing artifacts, WGSL, or patch files.
 
 ## Benchmarking
@@ -121,7 +121,7 @@ Cross-target proof check (native vs browser proof bytes, native verify of the br
 - `preprocessing/generate.rs` — native binary: compiles guests through `jolt-host` (the `jolt` CLI), writes `{name}.elf`, `{name}_program.bin`, and `akita_schedules.bin` to `frontend/public/`. Guest memory/trace parameters live in its `GUESTS` table (heap sizes must match the guests' `#[jolt::provable(heap_size = ..)]`)
 - `preprocessing/test_roundtrip.rs` — native binary: full prove+verify from the shipped bytes, same code path as the browser (catches everything except 32-bit-isms)
 - `guests/{sha2,secp256k1,sha3-chain,sha2-chain}/` — RISC-V guest programs using `jolt-sdk`, in their own cargo workspace (`guests/Cargo.toml`): the `#[jolt::provable]` host glue needs `jolt-sdk/host` (Dory-only), which cannot share a graph with `jolt-prover/akita`; built only through `jolt build` by `generate-preprocessing`, never natively
-- `frontend/` — Vite + React + TypeScript + Tailwind + shadcn frontend
+- `frontend/` — Vite + React + TypeScript frontend, no UI library; `src/index.css` owns every colour, size and curve
 - `frontend/public/` — artifacts (`akita_schedules.bin`, `{name}_program.bin`, `{name}.elf`), `worker.js`
 - `server.mjs` — Node.js production server serving `frontend/dist/` with COOP/COEP headers
 

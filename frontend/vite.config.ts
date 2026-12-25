@@ -1,6 +1,5 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
-import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
 import fs from 'fs'
 
@@ -53,7 +52,7 @@ function servePkg(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), servePkg()],
+  plugins: [react(), servePkg()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

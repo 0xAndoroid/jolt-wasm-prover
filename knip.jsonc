@@ -11,14 +11,12 @@
     },
     "frontend": {
       "entry": [
-        "public/*.js",
-        "src/index.css"
+        "public/*.js"
       ],
       "project": [
         "src/**/*.{ts,tsx}",
         "public/*.js",
-        "types/*.d.ts",
-        "src/**/*.css"
+        "types/*.d.ts"
       ],
       // Root Playwright scripts resolve their types through this npm tree.
       "ignoreDependencies": [

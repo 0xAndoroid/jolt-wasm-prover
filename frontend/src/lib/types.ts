@@ -1,10 +1,7 @@
 import type { PROGRAMS } from './constants'
+import type { Subject } from './programs'
 
 export type ProgramName = (typeof PROGRAMS)[number]
-
-type LoadState = 'idle' | 'loading' | 'ready'
-
-export type AppStatus = 'loading' | 'ready' | 'proving' | 'error'
 
 export type ProveMode = 'gpu' | 'cpu'
 
@@ -19,25 +16,43 @@ export interface GpuInfo {
   roundtripUs?: number
 }
 
-interface ProofSummary {
-  mode: ProveMode
-  proveMs: number
-  totalMs: number
-  commitMs?: number | undefined
-  digitRangeMs?: number | undefined
-  stage2Ms?: number | undefined
+export type Step = 'loading' | 'proving' | 'checking'
+
+export interface Running {
+  program: ProgramName
+  step: Step
+  since: number
+}
+
+export interface Problem {
+  text: string
+  // The text already says why proofs moved to the CPU.
+  movedToCpu: boolean
+}
+
+export interface LogLine {
+  id: number
+  text: string
+  error: boolean
 }
 
 export interface ProgramState {
-  loadState: LoadState
-  proofBytes: Uint8Array | null
-  programIoBytes: Uint8Array | null
-  // Akita verifier setups are exact in the proof shape: the prover emits the
-  // verifier preprocessing for each proof and verification consumes it.
-  verifierPreprocessingBytes: Uint8Array | null
-  verifyResult: { valid: boolean; elapsed: number } | null
-  lastProof: ProofSummary | null
+  // What the current run or its proof covers.
+  subject: Subject | null
+  // Its `verifierPreprocessing` is exact in the proof shape: the prover emits it
+  // for each proof and verification consumes it.
+  proof: ProveDone | null
+  verdict: { valid: boolean; elapsed: number } | null
+  problem: Problem | null
+  log: LogLine[]
 }
+
+export type ProveInput =
+  | { program: 'sha2'; input: number[] }
+  // secp256k1 scalars / coordinates as little-endian u64 limbs ('0x…' strings;
+  // worker.js maps them through BigInt).
+  | { program: 'ecdsa'; z: string[]; r: string[]; s: string[]; q: string[] }
+  | { program: 'keccak'; input: number[]; numIters: number }
 
 export type WorkerRequest =
   | { type: 'init'; data: { numThreads: number; cacheBust?: string; gpu?: boolean } }
@@ -50,17 +65,7 @@ export type WorkerRequest =
         elfBytes: ArrayBuffer
       }
     }
-  | { type: 'prove'; data: { program: 'sha2'; input: number[] } }
-  // secp256k1 scalars / coordinates as little-endian u64 limbs ('0x…' strings;
-  // worker.js maps them through BigInt).
-  | {
-      type: 'prove'
-      data: { program: 'ecdsa'; z: string[]; r: string[]; s: string[]; q: string[] }
-    }
-  | {
-      type: 'prove'
-      data: { program: 'keccak'; input: number[]; numIters: number }
-    }
+  | { type: 'prove'; data: ProveInput }
   | {
       type: 'verify'
       data: {
@@ -73,29 +78,39 @@ export type WorkerRequest =
   | { type: 'get-trace' }
   | { type: 'clear-trace' }
 
+export interface ProveDone {
+  type: 'prove-done'
+  program: ProgramName
+  proof: Uint8Array<ArrayBuffer>
+  proofSize: number
+  programIo: Uint8Array
+  verifierPreprocessing: Uint8Array
+  numCycles: number | null
+  paddedCycles: number | null
+  traceMs: number
+  setupMs: number
+  proveMs: number
+  gpuStatus: string
+  gpuCommit: string
+  gpuDigitRange: string
+  gpuStage2: string
+  peakMemory: number | null
+  elapsed: number
+}
+
+export interface ErrorReply {
+  type: 'error'
+  request?: WorkerRequest['type']
+  error: string
+  gpu?: GpuInfo
+  trapped?: ProgramName | true
+}
+
 export type WorkerResponse =
   | { type: 'init-done'; gpu: GpuInfo }
   | { type: 'gpu-status'; gpu: GpuInfo }
   | { type: 'program-loaded'; program: ProgramName }
-  | {
-      type: 'prove-done'
-      program: ProgramName
-      proof: Uint8Array
-      proofSize: number
-      programIo: Uint8Array
-      verifierPreprocessing: Uint8Array
-      numCycles: number | null
-      paddedCycles: number | null
-      traceMs: number
-      setupMs: number
-      proveMs: number
-      gpuStatus: string
-      gpuCommit: string
-      gpuDigitRange: string
-      gpuStage2: string
-      peakMemory: number | null
-      elapsed: number
-    }
+  | ProveDone
   | {
       type: 'verify-done'
       program: ProgramName
@@ -104,4 +119,4 @@ export type WorkerResponse =
     }
   | { type: 'trace'; trace: string }
   | { type: 'trace-cleared' }
-  | { type: 'error'; request?: WorkerRequest['type']; error: string; gpu?: GpuInfo; trapped?: ProgramName | true }
+  | ErrorReply

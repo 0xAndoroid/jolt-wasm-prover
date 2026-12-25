@@ -30,19 +30,18 @@ async function run() {
     for (let i = 0; i < RUNS; i++) {
         await page.click('#page-sha2 .prove-btn');
 
-        // The output element only exists once the first log line lands, so
-        // count completed proofs instead of clearing the log between runs.
+        // The log keeps every run, so count completed proofs.
         await page.waitForFunction(
             (n) => {
                 const el = document.querySelector('#page-sha2 .output');
-                return el && (el.textContent.match(/Proof generated in [\d.]+s/g) || []).length >= n;
+                return el && (el.textContent.match(/Proof generated in [\d.]+ s/g) || []).length >= n;
             },
             i + 1,
             { timeout: TIMEOUT },
         );
         const seconds = await page.evaluate(() => {
             const text = document.querySelector('#page-sha2 .output')?.textContent ?? '';
-            const match = [...text.matchAll(/Proof generated in ([\d.]+)s/g)].at(-1)?.[1];
+            const match = [...text.matchAll(/Proof generated in ([\d.]+) s/g)].at(-1)?.[1];
             if (match === undefined) throw new Error('proof timing missing');
             return Number(match);
         });
@@ -50,7 +49,7 @@ async function run() {
         process.stderr.write(`  run ${i + 1}: ${seconds.toFixed(2)}s\n`);
 
         await page.waitForFunction(
-            () => !document.querySelector('#page-sha2 .prove-btn')?.hasAttribute('disabled'),
+            () => !document.querySelector('#page-sha2 .prove-btn')?.matches('[aria-disabled="true"]'),
             undefined,
             { timeout: TIMEOUT },
         );

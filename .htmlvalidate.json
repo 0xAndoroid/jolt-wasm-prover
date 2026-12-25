@@ -2,6 +2,6 @@
   "$schema": "https://html-validate.org/schemas/config.json",
   "extends": ["html-validate:recommended", "html-validate:document", "html-validate:a11y"],
   "rules": {
-    "require-sri": ["error", {"target": "crossorigin", "exclude": ["https://fonts.googleapis.com/"]}]
+    "require-sri": ["error", {"target": "crossorigin"}]
   }
 }

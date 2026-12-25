@@ -21,7 +21,7 @@ from pathlib import Path
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
-PANEL = "[role=tabpanel][data-state=active]"
+PANEL = "[role=tabpanel]"
 CRASH_TEXT = "The prover crashed"
 POOL_TRAP = "wbg_rayon_start_worker"
 
@@ -85,7 +85,7 @@ def main():
             CRASH_TEXT in page.locator("body").inner_text(), f"crash message shown (status badge: {status})"
         )
         check(
-            POOL_TRAP in page.locator(f"{PANEL} .output").inner_text(), "output logs the pool worker's trap"
+            POOL_TRAP in page.locator(f"{PANEL} .output").text_content(), "output logs the pool worker's trap"
         )
         check(page.locator(f"{PANEL} .prove-btn").is_disabled(), "prove button disabled")
         page.close()
@@ -93,7 +93,7 @@ def main():
         page = open_page(context, args.url, None)
         page.locator(f"{PANEL} .prove-btn").click()
         page.wait_for_function(
-            f"() => /Proof SHA-256: [0-9a-f]{{64}}/.test(document.querySelector('{PANEL} .output')?.innerText)"
+            f"() => /Proof file hash: [0-9a-f]{{64}}/.test(document.querySelector('{PANEL} .output')?.textContent)"
         )
         sys.stderr.write("ok: uncapped SHA-256 proof generated\n")
         page.close()

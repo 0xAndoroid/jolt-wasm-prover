@@ -103,7 +103,7 @@ src/wasm_tracing.rs Chrome Trace Format profiling (Perfetto-compatible)
 src/gpu/            WebGPU harness (feature `webgpu`): mailbox transport, self-test
 preprocessing/      Native binaries: artifact generation, roundtrip test
 guests/             RISC-V guest programs, own cargo workspace (compiled to ELF via the jolt CLI)
-frontend/           Vite + React + TypeScript + Tailwind frontend
+frontend/           Vite + React + TypeScript frontend
 frontend/public/    Artifacts, worker.js, gpu-proxy.js, wgsl/
 server.mjs          Production server with COOP/COEP headers
 ```
