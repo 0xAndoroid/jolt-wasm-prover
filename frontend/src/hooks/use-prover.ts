@@ -124,6 +124,7 @@ export function useProver() {
   // crashes WebKit (see dropDeadProxy in worker.js).
   const die = useCallback(
     (failed: readonly ProgramName[], error: string, reasonOf: (prev: ProverState) => string) => {
+      clientRef.current?.markDead()
       clientRef.current = null
       for (const program of failed) log(program, `Error: ${error}`, true)
       setState((prev) => {
@@ -159,13 +160,10 @@ export function useProver() {
 
     const client = new WorkerClient(handleMessage)
     clientRef.current = client
-    client.send({
-      type: 'init',
-      data: {
-        numThreads: Math.min(navigator.hardwareConcurrency || 6, 8),
-        cacheBust: CACHE_BUST,
-        gpu: localStorage.getItem(MODE_STORAGE_KEY) !== 'cpu',
-      },
+    client.init({
+      numThreads: Math.min(navigator.hardwareConcurrency || 6, 8),
+      cacheBust: CACHE_BUST,
+      gpu: localStorage.getItem(MODE_STORAGE_KEY) !== 'cpu',
     })
     return () => {
       clientRef.current = null
@@ -182,38 +180,40 @@ export function useProver() {
     ) => {
       const client = clientRef.current
       if (!client) return
-      let current: Step = 'loading'
-      setState((prev) => ({
-        ...prev,
-        programs: patchProgram(prev, program, { ...patch, verdict: null, problem: null }),
-      }))
-      try {
-        await job(client, (step, announcement) => {
-          current = step
-          setState((prev) => ({
-            ...prev,
-            running: { program, step, since: performance.now() },
-            announcement,
-          }))
-        })
-      } catch (error) {
-        if (clientRef.current !== client) return
-        const text = error instanceof Error ? error.message : String(error)
-        if (error instanceof ProverError && error.reply.trapped) {
-          die([program], text, (prev) => crashed(prev.mode ?? 'gpu'))
-          return
-        }
-        log(program, `Error: ${text}`, true)
-        const gpu = error instanceof ProverError ? error.reply.gpu : undefined
-        const problem = explain(error, program, current)
+      await client.exclusive(async () => {
+        let current: Step = 'loading'
         setState((prev) => ({
           ...prev,
-          ...(gpu && gpuState(prev, gpu)),
-          running: null,
-          programs: patchProgram(prev, program, { problem }),
-          announcement: problem.text,
+          programs: patchProgram(prev, program, { ...patch, verdict: null, problem: null }),
         }))
-      }
+        try {
+          await job(client, (step, announcement) => {
+            current = step
+            setState((prev) => ({
+              ...prev,
+              running: { program, step, since: performance.now() },
+              announcement,
+            }))
+          })
+        } catch (error) {
+          if (clientRef.current !== client) return
+          const text = error instanceof Error ? error.message : String(error)
+          if (error instanceof ProverError && error.reply.trapped) {
+            die([program], text, (prev) => crashed(prev.mode ?? 'gpu'))
+            return
+          }
+          log(program, `Error: ${text}`, true)
+          const gpu = error instanceof ProverError ? error.reply.gpu : undefined
+          const problem = explain(error, program, current)
+          setState((prev) => ({
+            ...prev,
+            ...(gpu && gpuState(prev, gpu)),
+            running: null,
+            programs: patchProgram(prev, program, { problem }),
+            announcement: problem.text,
+          }))
+        }
+      })
     },
     [die, log],
   )
@@ -245,6 +245,8 @@ export function useProver() {
         if (clientRef.current !== client) return
         const proof = await client.run({ type: 'prove', data })
         if (clientRef.current !== client) return
+        const proofHash = hex(await sha256(proof.proof))
+        if (clientRef.current !== client) return
         setState((prev) => ({
           ...prev,
           running: null,
@@ -252,7 +254,7 @@ export function useProver() {
           announcement: `Proof generated in ${formatSeconds(proof.elapsed)}`,
         }))
         for (const line of proofLog(proof)) log(program, line)
-        log(program, `Proof file hash: ${hex(await sha256(proof.proof))}`)
+        log(program, `Proof file hash: ${proofHash}`)
       })
     },
     [log, run],
@@ -289,12 +291,16 @@ export function useProver() {
   const downloadTimings = useCallback(
     async (program: ProgramName) => {
       const client = clientRef.current
-      if (!client) return
+      const pending = client?.trace()
+      if (!client || !pending) return
       setState((prev) => ({ ...prev, timings: 'saving' }))
       try {
-        save(await client.trace())
+        const trace = await pending
+        if (clientRef.current !== client) return
+        save(trace)
         setState((prev) => ({ ...prev, timings: 'idle' }))
       } catch (error) {
+        if (clientRef.current !== client) return
         log(program, `Error: ${error instanceof Error ? error.message : String(error)}`, true)
         setState((prev) => ({ ...prev, timings: 'failed', announcement: TIMINGS_FAILED }))
       }
@@ -303,9 +309,9 @@ export function useProver() {
   )
 
   const setMode = useCallback((mode: ProveMode) => {
+    if (!clientRef.current?.setGpu(mode === 'gpu')) return
     localStorage.setItem(MODE_STORAGE_KEY, mode)
     setState((prev) => ({ ...prev, session: 'switching', mode }))
-    clientRef.current?.send({ type: 'set-gpu', data: { enabled: mode === 'gpu' } })
   }, [])
 
   return { ...state, gpuNote: noteOf(state), generate, verify, downloadTimings, setMode }

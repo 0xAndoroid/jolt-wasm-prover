@@ -48,13 +48,15 @@ export function Segmented<T extends string>({
     }
     place(placed.current)
     placed.current = selected
-    let width = trackEl.clientWidth
+    let box = `${trackEl.clientWidth}:${segment.offsetLeft}:${segment.offsetWidth}`
     const observer = new ResizeObserver(() => {
-      if (trackEl.clientWidth === width) return
-      width = trackEl.clientWidth
+      const next = `${trackEl.clientWidth}:${segment.offsetLeft}:${segment.offsetWidth}`
+      if (next === box) return
+      box = next
       place(selected)
     })
     observer.observe(trackEl)
+    for (const btn of trackEl.querySelectorAll('button')) observer.observe(btn)
     return () => { observer.disconnect() }
   }, [selected])
 

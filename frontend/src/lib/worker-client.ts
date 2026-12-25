@@ -9,6 +9,14 @@ interface Replies {
 
 type Reply<T extends keyof Replies> = Extract<WorkerResponse, { type: Replies[T] }>
 
+type ClientState = 'starting' | 'ready' | 'switching' | 'dead'
+
+const REPLY_TYPE: { [K in keyof Replies]: Replies[K] } = {
+  'load-program': 'program-loaded',
+  prove: 'prove-done',
+  verify: 'verify-done',
+}
+
 export class WorkerClient {
   // Programs this worker holds.
   readonly loaded = new Set<ProgramName>()
@@ -16,9 +24,14 @@ export class WorkerClient {
   // patches/0010: a rayon pool worker that traps leaves worker.js blocked in
   // the prove call, so its error arrives on this channel instead.
   private pool = new BroadcastChannel('wasm_bindgen_rayon')
+  // Synchronous session and in-flight lifecycle; prevents overlapping requests
+  // before React commits disabled state.
+  private state: ClientState = 'starting'
+  private busy = false
   // The load, proof or check in flight; the page starts one at a time.
   private job: {
     program: ProgramName
+    expect: Replies[keyof Replies]
     resolve: (reply: WorkerResponse) => void
     reject: (error: ProverError) => void
   } | null = null
@@ -50,17 +63,45 @@ export class WorkerClient {
     }
   }
 
-  send(msg: WorkerRequest, transfer?: Transferable[]) {
+  private send(msg: WorkerRequest, transfer?: Transferable[]) {
     this.worker.postMessage(msg, transfer ?? [])
+  }
+
+  init(data: Extract<WorkerRequest, { type: 'init' }>['data']) {
+    if (this.state !== 'starting') return
+    this.send({ type: 'init', data })
+  }
+
+  setGpu(enabled: boolean): boolean {
+    if (this.state !== 'ready' || this.busy) return false
+    this.state = 'switching'
+    this.send({ type: 'set-gpu', data: { enabled } })
+    return true
+  }
+
+  // Serialises a full multi-step operation (downloads, input prep, worker call,
+  // hashing) against other jobs and GPU switches.
+  exclusive(fn: () => Promise<void>): Promise<void> | null {
+    if (this.state !== 'ready' || this.busy) return null
+    this.busy = true
+    return fn().finally(() => {
+      this.busy = false
+    })
   }
 
   run<T extends keyof Replies>(
     msg: Extract<WorkerRequest, { type: keyof Replies }> & { type: T },
     transfer?: Transferable[],
   ): Promise<Reply<T>> {
+    if (this.state === 'dead' || this.job) {
+      return Promise.reject(
+        new ProverError({ type: 'error', request: msg.type, error: 'A prover operation is already running.' }),
+      )
+    }
     return new Promise((resolve, reject) => {
       this.job = {
         program: msg.data.program,
+        expect: REPLY_TYPE[msg.type],
         resolve: (reply) => { resolve(reply as Reply<T>) },
         reject,
       }
@@ -68,31 +109,48 @@ export class WorkerClient {
     })
   }
 
-  trace(): Promise<string> {
+  trace(): Promise<string> | null {
+    if (this.state === 'starting' || this.state === 'dead' || this.download) return null
     return new Promise((resolve, reject) => {
       this.download = { resolve, reject }
       this.send({ type: 'get-trace' })
     })
   }
 
+  // Marks the session dead without terminating worker.js (see useProver.die).
+  markDead() {
+    this.state = 'dead'
+    this.busy = false
+    this.job = null
+    this.download = null
+  }
+
   terminate() {
+    this.markDead()
     this.worker.terminate()
     this.pool.close()
   }
 
   private receive(msg: WorkerResponse) {
+    if (this.state === 'dead') return
     const { job, download } = this
-    if (job && (msg.type === 'program-loaded' || msg.type === 'prove-done' || msg.type === 'verify-done')) {
+    if (job && msg.type === job.expect) {
       this.job = null
       job.resolve(msg)
-    } else if (msg.type === 'trace') {
-      download?.resolve(msg.trace)
-    } else if (msg.type === 'error' && msg.request === 'get-trace' && !msg.trapped) {
-      download?.reject(new ProverError(msg))
+    } else if (msg.type === 'trace' && download) {
+      this.download = null
+      download.resolve(msg.trace)
+    } else if (msg.type === 'error' && msg.request === 'get-trace' && !msg.trapped && download) {
+      this.download = null
+      download.reject(new ProverError(msg))
     } else if (job && msg.type === 'error' && msg.request !== 'get-trace') {
       this.job = null
+      if (msg.trapped) this.markDead()
       job.reject(new ProverError(msg))
     } else {
+      if (msg.type === 'init-done' && this.state === 'starting') this.state = 'ready'
+      else if (msg.type === 'gpu-status' && this.state === 'switching') this.state = 'ready'
+      else if (msg.type === 'error') this.markDead()
       this.onMessage(msg)
     }
   }
