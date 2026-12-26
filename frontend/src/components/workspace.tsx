@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { ProgramCard } from './program-card'
 import { ResultCard } from './result-card'
 import { Segmented } from './segmented'
@@ -7,8 +7,23 @@ import { PROGRAMS, PROGRAM_NAMES } from '@/lib/constants'
 import type { Inputs } from '@/lib/programs'
 import type { ProgramName } from '@/lib/types'
 
+function subscribeToProgram(notify: () => void) {
+  // A second keypress can arrive before the queued hashchange event.
+  window.addEventListener('popstate', notify)
+  window.addEventListener('hashchange', notify)
+  return () => {
+    window.removeEventListener('popstate', notify)
+    window.removeEventListener('hashchange', notify)
+  }
+}
+
+function currentProgram(): ProgramName {
+  const name = window.location.hash.slice(1)
+  return PROGRAMS.find((program) => program === name) ?? 'sha2'
+}
+
 export function Workspace({ prover }: { prover: Prover }) {
-  const [program, setProgram] = useState<ProgramName>('sha2')
+  const program = useSyncExternalStore(subscribeToProgram, currentProgram)
   const [inputs, setInputs] = useState<Inputs>({
     sha2: { message: 'Hello, world!' },
     keccak: { message: 'Hello, world!', iterations: '3' },
@@ -25,7 +40,9 @@ export function Workspace({ prover }: { prover: Prover }) {
           running: prover.running?.program === value,
         }))}
         value={program}
-        onChange={setProgram}
+        onChange={(next) => {
+          if (next !== program) window.location.hash = next
+        }}
         panel={{ id: panelId, tabId: (value) => `tab-${value}` }}
       />
       <div id={panelId} className="workspace" role="tabpanel" aria-labelledby={`tab-${program}`}>

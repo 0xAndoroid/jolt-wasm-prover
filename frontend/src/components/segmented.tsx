@@ -32,6 +32,7 @@ export function Segmented<T extends string>({
   const track = useRef<HTMLDivElement>(null)
   const thumb = useRef<HTMLSpanElement>(null)
   const placed = useRef(-1)
+  const isTablist = panel !== undefined
   const selected = options.findIndex((o) => o.value === value)
 
   useLayoutEffect(() => {
@@ -46,6 +47,9 @@ export function Segmented<T extends string>({
       thumbEl.style.left = `${segment.offsetLeft}px`
       thumbEl.style.right = `${trackEl.clientWidth - segment.offsetLeft - segment.offsetWidth}px`
     }
+    if (isTablist && placed.current !== -1 && trackEl.contains(document.activeElement)) {
+      segment.focus({ preventScroll: true })
+    }
     place(placed.current)
     placed.current = selected
     let box = `${trackEl.clientWidth}:${segment.offsetLeft}:${segment.offsetWidth}`
@@ -58,9 +62,10 @@ export function Segmented<T extends string>({
     observer.observe(trackEl)
     for (const btn of trackEl.querySelectorAll('button')) observer.observe(btn)
     return () => { observer.disconnect() }
-  }, [selected])
+  }, [isTablist, selected])
 
   const moveFocus = (e: KeyboardEvent) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
     const next = KEY_STEPS[e.key]?.(selected, options.length)
     const option = next === undefined ? undefined : options[next]
     if (next === undefined || !option) return
@@ -70,7 +75,7 @@ export function Segmented<T extends string>({
   }
 
   return (
-    <div ref={track} className="segmented" role={panel ? 'tablist' : 'group'} aria-label={label}>
+    <div ref={track} className="segmented" role={isTablist ? 'tablist' : 'group'} aria-label={label}>
       <span ref={thumb} className="thumb" hidden={selected === -1} />
       {options.map((o) => {
         const on = o.value === value
