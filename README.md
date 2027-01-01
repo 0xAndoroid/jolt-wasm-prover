@@ -15,7 +15,7 @@ Four guest programs are included:
 
 ## Prerequisites
 
-- Rust `1.100` stable (pinned via `rust-toolchain.toml`; the listed components and targets install on first use)
+- Rust `1.101` stable (pinned via `rust-toolchain.toml`; the listed components and targets install on first use)
 - The `jolt` CLI from the pinned jolt rev, on `PATH` (`cargo install --path . --bin jolt` inside an a16z/jolt checkout at that rev) — `generate-preprocessing` compiles the guests through it
 - `wasm-pack`: `curl https://drager.github.io/wasm-pack/installer/init.sh -sSf | bash`
 - Node.js (for the dev server)
@@ -255,7 +255,7 @@ Jolt crates come from [a16z/jolt](https://github.com/a16z/jolt) at rev
 `252abb895046cc1d5b9955a26a2ad2318148ac26`, jolt's own pin.
 Arkworks comes from [a16z/arkworks-algebra](https://github.com/a16z/arkworks-algebra)
 branch `dev/twist-shout`; the committed `Cargo.lock` pins it to
-`b8f0f5129501c42c8a934f4832746d335c8f8ca1`, jolt main's lock entry. The `[patch.crates-io]` block in
+`c9058afa3a01cbe76edf59ae919e6ab6629d2e6f`. The `[patch.crates-io]` block in
 `Cargo.toml` redirects the registry `ark-*` crates (pulled in by `dory-pcs`,
 which stays in the graph through `jolt-prover` even though the Dory path is
 compiled out) onto the same fork so the whole graph shares one set of

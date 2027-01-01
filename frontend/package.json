@@ -18,21 +18,21 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@types/node": "26.6.11",
-    "@types/react": "19.3.3",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.3.0",
+    "@vitejs/plugin-react": "6.4.0",
     "@webgpu/types": "0.1.74",
-    "html-validate": "11.24.0",
-    "knip": "6.49.0",
-    "oxlint": "1.96.0",
-    "oxlint-tsgolint": "7.0.2009",
-    "playwright": "1.65.1",
-    "stylelint": "18.1.0",
+    "html-validate": "11.30.0",
+    "knip": "6.59.0",
+    "oxlint": "1.100.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "playwright": "1.66.1",
+    "stylelint": "18.3.0",
     "stylelint-config-standard": "41.1.0",
     "stylelint-declaration-strict-value": "1.13.0",
     "stylelint-order": "9.0.0",
-    "typescript": "7.0.2",
-    "vite": "8.4.0"
+    "typescript": "7.1.2",
+    "vite": "8.4.6"
   }
 }

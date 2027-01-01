@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
@@ -48,9 +48,9 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: scripts/lint/rust.sh native
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
         with:
-          tool: cargo-nextest@0.9.152
+          tool: cargo-nextest@0.9.155
       - name: Native test suite
         run: cargo nextest run --cargo-quiet --locked --release --features native --no-tests fail
 
@@ -74,9 +74,9 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: scripts/lint/rust.sh device
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
         with:
-          tool: cargo-nextest@0.9.152
+          tool: cargo-nextest@0.9.155
       - name: Native test suite with device features
         run: cargo nextest run --cargo-quiet --locked --release --features native,trace-commit-device,digit-range-device,relation-range-device --no-tests fail
 
@@ -100,15 +100,15 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: scripts/lint/rust.sh wasm
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
         with:
-          tool: wasm-pack@0.15.1
+          tool: wasm-pack@0.15.2
       - name: Build browser package
         env:
           RUSTC_BOOTSTRAP: 1
@@ -124,7 +124,7 @@ jobs:
           server_pid=$!
           trap 'kill "$server_pid"' EXIT
           curl --fail --silent --show-error --retry 10 --retry-connrefused http://127.0.0.1:8080/ >/dev/null
-          uv run --with playwright==1.65.2 bash -e <<'BROWSER'
+          uv run --with playwright==1.66.1 bash -e <<'BROWSER'
           playwright install --with-deps chromium webkit
           python bench/test_ui_modes.py
           BROWSER
@@ -136,10 +136,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
         with:
-          tool: shellcheck@0.11.0,shfmt@3.14.1,typos@1.52.2
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+          tool: shellcheck@0.12.0,shfmt@3.15.0,typos@1.54.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: cargo +stable fmt --all -- --check
       - run: scripts/lint/shell.sh
       - run: scripts/lint/python.sh

@@ -66,7 +66,7 @@ Install web tools with `npm ci --ignore-scripts --prefix frontend`; versions are
 - `just lint` runs the four `scripts/lint/*.sh` scripts below, then `typos`.
 - `scripts/lint/web.sh` — strict TypeScript/checkJs, type-aware oxlint, knip, stylelint, html-validate.
 - `npm run lint --prefix frontend` — oxlint with React, hooks, accessibility, and typed rules.
-- `scripts/lint/python.sh` — Ruff ALL and formatter, via `uvx ruff@0.17.6`.
+- `scripts/lint/python.sh` — Ruff ALL and formatter, via `uvx ruff@0.17.8`.
 - `scripts/lint/shell.sh` — ShellCheck and shfmt; whitespace comes from `.editorconfig`.
 - `scripts/lint/rust.sh` — root crate format and Clippy; native always, native device features and WASM when Cargo.toml holds the local overrides from `./setup-wasm-deps.sh`; CI runs each scope in its own job, after `./setup-wasm-deps.sh` for `device` and `wasm`.
 
@@ -138,14 +138,14 @@ Cross-target proof check (native vs browser proof bytes, native verify of the br
 
 - Jolt modular crates (`jolt-prover` + `jolt-verifier` with `akita`, `jolt-akita`, `jolt-witness`, `jolt-program`, `tracer`, `common`, `jolt-host`, `jolt-inlines-*`, guests' `jolt-sdk`) from `https://github.com/a16z/jolt` rev `d39bd518a65ea89401de63c3343e98fbad5f1b80` (main, after PR #1818 removed `jolt-prover-legacy`)
 - Akita crates from `https://github.com/LayerZero-Labs/akita.git` rev `252abb895046cc1d5b9955a26a2ad2318148ac26` (jolt's pin). They depend on `jolt-field` at their own jolt rev; `[patch."https://github.com/a16z/jolt"]` redirects that onto the pinned rev via the `0xAndoroid/jolt` mirror (cargo refuses same-URL git patches)
-- Arkworks from `a16z/arkworks-algebra` branch `dev/twist-shout`, pinned by the committed `Cargo.lock` to `b8f0f5129501c42c8a934f4832746d335c8f8ca1`; the `[patch.crates-io]` block redirects registry `ark-*` (dory-pcs's deps — still in the graph through jolt-prover, though the Dory path is compiled out) onto the fork — one ark world
+- Arkworks from `a16z/arkworks-algebra` branch `dev/twist-shout`, pinned by the committed `Cargo.lock` to `c9058afa3a01cbe76edf59ae919e6ab6629d2e6f`; the `[patch.crates-io]` block redirects registry `ark-*` (dory-pcs's deps — still in the graph through jolt-prover, though the Dory path is compiled out) onto the fork — one ark world
 - jolt-sdk's host side is Dory-only and does not compile against an akita `jolt-prover`; the native binaries use `jolt-host` directly
 - Browser proving needs wasm32 fixes shipped as `patches/` + `setup-wasm-deps.sh` (see README "WASM runtime patches"); native builds work from the pinned revs directly
 - Patch 0009: the tracer's initial trace reserve is 2^18 rows on wasm32 (native 2^24 = 1.5 GiB); linear memory cannot shrink, so the native reserve was permanent high-water per prove
 
 ## WASM Build Requirements
 
-- Stable Rust `1.100` pinned in `rust-toolchain.toml`. Current nightlies alias `Infallible` to `!` and break `allocative` (a hard dependency via `common/std`) with conflicting impls, so `-Z build-std` runs on stable via `RUSTC_BOOTSTRAP=1`
+- Stable Rust `1.101` pinned in `rust-toolchain.toml`. Current nightlies alias `Infallible` to `!` and break `allocative` (a hard dependency via `common/std`) with conflicting impls, so `-Z build-std` runs on stable via `RUSTC_BOOTSTRAP=1`
 - After switching toolchain versions, run `cargo clean --target wasm32-unknown-unknown` — stale `std` artifacts cause `condvar wait not supported` panics
 - `.cargo/config.toml` sets `+atomics,+bulk-memory,+mutable-globals`, 4 GB max memory, a 32 MiB main stack (Akita kernels recurse deeply), and `--export=__heap_base` (required by wasm-bindgen's threads transform); rayon workers run on wasm-bindgen's default 2 MiB thread stack (wasm-bindgen-rayon's worker init passes no `thread_stack_size`)
 - `wasm-pack` for building the WASM package
