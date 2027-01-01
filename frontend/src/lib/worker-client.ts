@@ -1,21 +1,16 @@
 import { ProverError } from './prover-error'
 import type { ProgramName, WorkerRequest, WorkerResponse } from './types'
 
-interface Replies {
-  'load-program': 'program-loaded'
-  prove: 'prove-done'
-  verify: 'verify-done'
-}
-
-type Reply<T extends keyof Replies> = Extract<WorkerResponse, { type: Replies[T] }>
-
-type ClientState = 'starting' | 'ready' | 'switching' | 'dead'
-
-const REPLY_TYPE: { [K in keyof Replies]: Replies[K] } = {
+const REPLY_TYPE = {
   'load-program': 'program-loaded',
   prove: 'prove-done',
   verify: 'verify-done',
-}
+} as const satisfies Partial<Record<WorkerRequest['type'], WorkerResponse['type']>>
+
+type Replies = typeof REPLY_TYPE
+type Reply<T extends keyof Replies> = Extract<WorkerResponse, { type: Replies[T] }>
+
+type ClientState = 'starting' | 'ready' | 'switching' | 'dead'
 
 export class WorkerClient {
   // Programs this worker holds.
