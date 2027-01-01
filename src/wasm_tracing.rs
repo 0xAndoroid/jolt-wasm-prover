@@ -1,7 +1,7 @@
 use serde::Serialize;
 use std::sync::Mutex;
 use tracing::span::{Attributes, Id};
-use tracing::{Event, Subscriber};
+use tracing::{Event, Metadata, Subscriber};
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::Layer;
@@ -10,18 +10,16 @@ use wasm_bindgen::JsCast;
 static TRACE_EVENTS: Mutex<Vec<TraceEvent>> = Mutex::new(Vec::new());
 static START_TIME: Mutex<Option<f64>> = Mutex::new(None);
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize)]
 struct TraceEvent {
-    name: String,
-    cat: String,
-    ph: String,
+    name: &'static str,
+    cat: &'static str,
+    ph: &'static str,
     ts: f64,
     pid: u32,
     tid: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    dur: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    args: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    args: serde_json::Map<String, serde_json::Value>,
 }
 
 fn now_micros() -> f64 {
@@ -37,11 +35,28 @@ fn now_micros() -> f64 {
     }
 }
 
-fn get_start_time() -> f64 {
-    *START_TIME
+fn timestamp() -> f64 {
+    let start = *START_TIME
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_with(now_micros)
+        .get_or_insert_with(now_micros);
+    now_micros() - start
+}
+
+fn push(meta: &Metadata<'static>, ph: &'static str, ts: f64, args: JsonVisitor) {
+    let event = TraceEvent {
+        name: meta.name(),
+        cat: meta.target(),
+        ph,
+        ts,
+        pid: 1,
+        tid: 1,
+        args: args.0,
+    };
+    TRACE_EVENTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(event);
 }
 
 struct ChromeTraceLayer;
@@ -51,93 +66,31 @@ where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
     fn on_new_span(&self, attrs: &Attributes<'_>, _id: &Id, _ctx: Context<'_, S>) {
-        let start = get_start_time();
-        let ts = now_micros() - start;
-
-        let mut args = serde_json::Map::new();
-        let mut visitor = JsonVisitor(&mut args);
-        attrs.record(&mut visitor);
-
-        let event = TraceEvent {
-            name: attrs.metadata().name().to_string(),
-            cat: attrs.metadata().target().to_string(),
-            ph: "B".to_string(),
-            ts,
-            pid: 1,
-            tid: 1,
-            dur: None,
-            args: if args.is_empty() {
-                None
-            } else {
-                Some(serde_json::Value::Object(args))
-            },
-        };
-
-        TRACE_EVENTS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(event);
+        let ts = timestamp();
+        let mut args = JsonVisitor::default();
+        attrs.record(&mut args);
+        push(attrs.metadata(), "B", ts, args);
     }
 
     fn on_close(&self, id: Id, ctx: Context<'_, S>) {
-        let start = get_start_time();
-        let ts = now_micros() - start;
-
+        let ts = timestamp();
         if let Some(span) = ctx.span(&id) {
-            let name = span.name().to_string();
-            let cat = span.metadata().target().to_string();
-
-            let event = TraceEvent {
-                name,
-                cat,
-                ph: "E".to_string(),
-                ts,
-                pid: 1,
-                tid: 1,
-                dur: None,
-                args: None,
-            };
-
-            TRACE_EVENTS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(event);
+            push(span.metadata(), "E", ts, JsonVisitor::default());
         }
     }
 
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
-        let start = get_start_time();
-        let ts = now_micros() - start;
-
-        let mut args = serde_json::Map::new();
-        let mut visitor = JsonVisitor(&mut args);
-        event.record(&mut visitor);
-
-        let trace_event = TraceEvent {
-            name: event.metadata().name().to_string(),
-            cat: event.metadata().target().to_string(),
-            ph: "i".to_string(),
-            ts,
-            pid: 1,
-            tid: 1,
-            dur: None,
-            args: if args.is_empty() {
-                None
-            } else {
-                Some(serde_json::Value::Object(args))
-            },
-        };
-
-        TRACE_EVENTS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(trace_event);
+        let ts = timestamp();
+        let mut args = JsonVisitor::default();
+        event.record(&mut args);
+        push(event.metadata(), "i", ts, args);
     }
 }
 
-struct JsonVisitor<'a>(&'a mut serde_json::Map<String, serde_json::Value>);
+#[derive(Default)]
+struct JsonVisitor(serde_json::Map<String, serde_json::Value>);
 
-impl tracing::field::Visit for JsonVisitor<'_> {
+impl tracing::field::Visit for JsonVisitor {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
         self.0.insert(
             field.name().to_string(),
