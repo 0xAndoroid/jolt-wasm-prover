@@ -22,6 +22,7 @@ import numpy as np
 from playwright.sync_api import sync_playwright
 
 HERE = Path(__file__).resolve().parent
+FP128 = HERE.parents[1] / "frontend" / "public" / "wgsl" / "fp128.wgsl"
 PORT = 7778
 C = 0xFFFFA7F7
 P = (1 << 128) - C
@@ -341,7 +342,7 @@ def main():
         if path in files:
             ct, body = files[path]
             return r.fulfill(status=200, content_type=ct, body=body)
-        f = HERE / path.lstrip("/")
+        f = FP128 if path == "/fp128.wgsl" else HERE / path.lstrip("/")
         if f.is_file():
             return r.fulfill(
                 status=200, content_type=mimetypes.guess_type(f.name)[0] or "text/plain", body=f.read_bytes()

@@ -25,7 +25,6 @@ window.result = (async () => {
   const device = await adapter.requestDevice({ requiredFeatures: hasTs ? ['timestamp-query'] : [], requiredLimits });
   const errors = [];
   device.addEventListener('uncapturederror', (e) => errors.push(String(e.error.message)));
-  const limits = {}; for (const k of wantLimits) limits[k] = L[k];
 
   const lib = (await fetchText('/fp128.wgsl')) + '\n' + (await fetchText('/dr_common.wgsl')) + '\n';
   const names = ['round0', 'lut', 'round1', 'field', 'reduce', 'nop', 'mulbench'];
@@ -205,7 +204,6 @@ window.result = (async () => {
     const p = paramsBuf({ n_units: nElems, inner_bits: 0, off_first: 0, off_second: 0, ppt: k, packed: 0, src_mode: 0 });
     const ob = mk(nElems * 16, ST | CS);
     const bg = mkBG({ 0: p, 8: ob });
-    const times = [];
     for (let i = 0; i < reps; i++) {
       const enc = device.createCommandEncoder(); pass(enc, pipelines.mulbench, bg, nElems / 256, `mul${i}`); device.queue.submit([enc.finish()]);
       await device.queue.onSubmittedWorkDone();
@@ -220,7 +218,7 @@ window.result = (async () => {
     return { n: nElems, k, gpu_ms: ms, median_ms: med, gmul_s: med ? +((nElems * k) / (med * 1e6)).toFixed(2) : null, sample_first64: sample };
   }
 
-  const result = { adapter: adapter.info ? `${adapter.info.vendor}/${adapter.info.architecture}/${adapter.info.device}` : null, hasTs, limits, compileInfo, instances: [] };
+  const result = { adapter: adapter.info ? `${adapter.info.vendor}/${adapter.info.architecture}/${adapter.info.device}` : null, hasTs, limits: requiredLimits, compileInfo, instances: [] };
   for (const inst of cfg.instances) result.instances.push(await runInstance(inst));
   if (cfg.floor_iters) result.floor = await floor(cfg.floor_iters);
   if (cfg.mulbench) result.mulbench = await mulbench(cfg.mulbench.n, cfg.mulbench.k, cfg.mulbench.reps || 5);

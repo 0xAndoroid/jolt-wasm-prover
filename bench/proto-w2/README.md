@@ -86,5 +86,5 @@ claim 0, and the final claim eq(τ,r)·Q(final). PASS on all three full runs.
 uv run --with playwright --with numpy python bench/proto-w2/digit_range_proto.py --shape small --host fixed --source packed
 uv run --with playwright --with numpy python bench/proto-w2/digit_range_proto.py --set full --host hash --source packed --floor-iters 84 --mulbench --out out.json
 ```
-Files: `fp128.wgsl` (verbatim copy of `frontend/public/wgsl/fp128.wgsl` from w0-harness), `dr_common.wgsl`, `round0.wgsl`, `lut.wgsl`, `round1.wgsl`,
+Files: `frontend/public/wgsl/fp128.wgsl` (shared with the prover), `dr_common.wgsl`, `round0.wgsl`, `lut.wgsl`, `round1.wgsl`,
 `field.wgsl`, `reduce.wgsl`, `nop.wgsl`, `mulbench.wgsl`, `harness.html`, `digit_range_proto.py`.
