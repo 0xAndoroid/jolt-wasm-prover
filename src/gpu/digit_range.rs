@@ -20,9 +20,10 @@ use akita_prover::{
 use jolt_akita::AkitaError;
 
 use super::mailbox::{
-    self, GpuError, Region, OP_ALLOC, OP_DOWNLOAD, OP_RUN_SEQ, OP_UPLOAD_MULTI, RUN_SEQ_COPY,
+    self, GpuError, Region, OP_DOWNLOAD, OP_RUN_SEQ, OP_UPLOAD_MULTI, RUN_SEQ_COPY,
 };
 use super::now_ms;
+use super::range::{self, units_per_thread, Pass, WG};
 
 /// Shader ids: index into `SHADERS` in `gpu-proxy.js`.
 const SHADER_ROUND0: u32 = 4;
@@ -30,12 +31,8 @@ const SHADER_LUT: u32 = 5;
 const SHADER_ROUND1: u32 = 6;
 const SHADER_FIELD: u32 = 7;
 const SHADER_REDUCE: u32 = 8;
-const WG: u32 = 256;
 /// Round-1 histogram segment (`blk` in round1.wgsl).
 const ROUND1_BLK: u32 = 2048;
-/// Per-thread work saturates the GPU at 2^18 units per dispatch.
-const UNITS_PER_THREAD_TARGET: u32 = WG * 1024;
-const PARAMS_BYTES: usize = 64;
 /// Smallest instance worth the trips; the CPU tail keeps `2^CPU_TAIL_BITS` entries.
 const MIN_LEN_BITS: u32 = 16;
 const CPU_TAIL_BITS: u32 = 12;
@@ -151,14 +148,6 @@ fn lut0_bytes() -> Vec<u8> {
     out
 }
 
-fn units_per_thread(units: u32) -> u32 {
-    let mut ppt = 8;
-    while ppt > 1 && units < UNITS_PER_THREAD_TARGET * ppt {
-        ppt /= 2;
-    }
-    ppt
-}
-
 /// `true` when the handles were just allocated (lut0 still needs uploading).
 fn handles_for(
     slot: &mut Option<Handles>,
@@ -184,19 +173,9 @@ fn handles_for(
         256 * FIELD_BYTES as u32,
         max_wg * MESSAGE_BYTES as u32,
     ];
-    let old = stale.map_or_default(|h| h.all().to_vec());
-    let mut args = vec![old.len() as u32];
-    args.extend_from_slice(&old);
-    args.push(sizes.len() as u32);
-    args.extend_from_slice(&sizes);
-    let created = mailbox::call(OP_ALLOC, &args, &[])?;
-    let &[digits, ta, tb, lut0, lut1, lut2f, partials, ..] = created.as_slice() else {
-        return Err(GpuError(format!(
-            "OP_ALLOC returned {} handles, expected {}",
-            created.len(),
-            sizes.len()
-        )));
-    };
+    let old = stale.as_ref().map(Handles::all);
+    let [digits, ta, tb, lut0, lut1, lut2f, partials, ..] =
+        range::alloc(old.as_slice().as_flattened(), &sizes)?;
     Ok((
         Handles {
             digits_cap: digits_bytes,
@@ -214,14 +193,6 @@ fn handles_for(
     ))
 }
 
-/// Best effort: nothing is left to recover when the destroy itself fails.
-fn destroy(handles: &[u32]) {
-    let mut args = vec![handles.len() as u32];
-    args.extend_from_slice(handles);
-    args.push(0);
-    let _ = mailbox::call(OP_ALLOC, &args, &[]);
-}
-
 struct Session {
     handles: Option<Handles>,
     n: u32,
@@ -237,14 +208,6 @@ struct Session {
     upload_ms: f64,
     rounds_ms: f64,
     t_open: f64,
-}
-
-/// One RUN_SEQ pass: `[shader, workgroups, nbind, (binding, region)…]`.
-struct Pass {
-    shader: u32,
-    wgs: u32,
-    binds: &'static [(u32, u32)],
-    params: [u32; 16],
 }
 
 #[expect(
@@ -340,7 +303,7 @@ impl Session {
         let inner = (e_first.len() / FIELD_BYTES) as u32;
         let inner_bits = inner.ilog2();
         let off_second = inner;
-        let mut passes: Vec<Pass> = Vec::with_capacity(3);
+        let mut passes = Vec::with_capacity(3);
         let (main_wgs, lut_handle, table_dst, table_region);
         match round {
             0 => {
@@ -451,17 +414,7 @@ impl Session {
             params: params(main_wgs, 0, 0, 1, bw, 0, 0, &zero, &zero),
         });
 
-        let mut param_bytes = Vec::with_capacity(passes.len() * PARAMS_BYTES);
-        let mut args = vec![passes.len() as u32];
-        for pass in &passes {
-            for word in pass.params {
-                param_bytes.extend_from_slice(&word.to_le_bytes());
-            }
-            args.extend_from_slice(&[pass.shader, pass.wgs, pass.binds.len() as u32]);
-            for &(binding, region) in pass.binds {
-                args.extend_from_slice(&[binding, region]);
-            }
-        }
+        let (mut args, param_bytes) = range::encode_passes(&passes);
         // The last round's readback also carries the folded table (copied
         // after the passes), which saves the DOWNLOAD trip.
         let table_len = if last && table_dst.is_some() {
@@ -626,7 +579,7 @@ fn open_session(job: &DigitRangeJob<'_>, rounds: usize) -> Result<Session, GpuEr
     if let Err(e) = mailbox::call(OP_UPLOAD_MULTI, &args, &regions) {
         // Never hand back handles whose lut0 may be missing.
         if let Some(h) = session.handles.take() {
-            destroy(&h.all());
+            range::destroy(&h.all());
         }
         return Err(e);
     }

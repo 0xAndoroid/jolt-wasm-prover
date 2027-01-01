@@ -17,6 +17,12 @@
 pub mod digit_range;
 #[cfg(all(target_arch = "wasm32", feature = "webgpu"))]
 pub mod mailbox;
+#[cfg(all(
+    target_arch = "wasm32",
+    feature = "webgpu",
+    any(feature = "digit-range-device", feature = "relation-range-device")
+))]
+mod range;
 #[cfg(all(target_arch = "wasm32", feature = "webgpu"))]
 mod selftest;
 #[cfg(all(

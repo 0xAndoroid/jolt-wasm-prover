@@ -21,16 +21,14 @@ use akita_prover::{
 };
 use jolt_akita::AkitaError;
 
-use super::mailbox::{self, GpuError, Region, OP_ALLOC, OP_RUN_SEQ, OP_UPLOAD_MULTI, RUN_SEQ_COPY};
+use super::mailbox::{self, GpuError, Region, OP_RUN_SEQ, OP_UPLOAD_MULTI, RUN_SEQ_COPY};
 use super::now_ms;
+use super::range::{self, units_per_thread, Pass, WG};
 
 const SHADER_ROUND: u32 = 9;
 const SHADER_ADDITIONAL: u32 = 10;
 const SHADER_REDUCE: u32 = 11;
-const WG: u32 = 256;
 const NT: u32 = 6;
-const UNITS_PER_THREAD_TARGET: u32 = WG * 1024;
-const PARAMS_BYTES: usize = 64;
 /// Smallest relation domain worth the trips; the CPU tail keeps a `2^CPU_TAIL_BITS` domain.
 const MIN_DOMAIN_BITS: u32 = 16;
 const CPU_TAIL_BITS: u32 = 12;
@@ -112,14 +110,6 @@ pub fn install_once() {
             };
         web_sys::console::log_1(&message.into());
     });
-}
-
-fn units_per_thread(units: u32) -> u32 {
-    let mut ppt = 8;
-    while ppt > 1 && units < UNITS_PER_THREAD_TARGET * ppt {
-        ppt /= 2;
-    }
-    ppt
 }
 
 /// Table sizes of one session, in field elements.
@@ -211,19 +201,9 @@ fn handles_for(
         return Ok((h, false));
     }
     let sizes = [digits_bytes + 4, base_bytes.max(16), ta, tb, part];
-    let old = stale.map_or_default(|h| h.all().to_vec());
-    let mut args = vec![old.len() as u32];
-    args.extend_from_slice(&old);
-    args.push(sizes.len() as u32);
-    args.extend_from_slice(&sizes);
-    let created = mailbox::call(OP_ALLOC, &args, &[])?;
-    let &[digits, base, ta_h, tb_h, partials, ..] = created.as_slice() else {
-        return Err(GpuError(format!(
-            "OP_ALLOC returned {} handles, expected {}",
-            created.len(),
-            sizes.len()
-        )));
-    };
+    let old = stale.as_ref().map(Handles::all);
+    let [digits, base, ta_h, tb_h, partials, ..] =
+        range::alloc(old.as_slice().as_flattened(), &sizes)?;
     Ok((
         Handles {
             digits_cap: digits_bytes,
@@ -239,14 +219,6 @@ fn handles_for(
         },
         true,
     ))
-}
-
-/// Best effort: nothing is left to recover when the destroy itself fails.
-fn destroy(handles: &[u32]) {
-    let mut args = vec![handles.len() as u32];
-    args.extend_from_slice(handles);
-    args.push(0);
-    let _ = mailbox::call(OP_ALLOC, &args, &[]);
 }
 
 struct Session {
@@ -269,19 +241,6 @@ impl Drop for Session {
     fn drop(&mut self) {
         *HANDLES.lock().unwrap_or_else(|e| e.into_inner()) = self.handles.take();
         SESSION_OPEN.store(false, Ordering::SeqCst);
-    }
-}
-
-struct Pass {
-    shader: u32,
-    wgs: u32,
-    binds: Vec<(u32, u32)>,
-    params: [u32; 16],
-}
-
-fn push_u32s(out: &mut Vec<u8>, words: &[u32]) {
-    for w in words {
-        out.extend_from_slice(&w.to_le_bytes());
     }
 }
 
@@ -347,7 +306,7 @@ impl Session {
             )));
         }
         let lane_map_off = self.layout.lane_map_off();
-        push_u32s(
+        range::push_u32s(
             &mut aux,
             &[
                 cw,
@@ -364,7 +323,7 @@ impl Session {
                 0,
             ],
         );
-        push_u32s(&mut aux, &source_offsets);
+        range::push_u32s(&mut aux, &source_offsets);
         aux.extend_from_slice(input.e_first);
         aux.extend_from_slice(input.e_second);
         aux.extend_from_slice(input.alpha);
@@ -427,7 +386,7 @@ impl Session {
             params[8 + i] = u32::from_le_bytes(*limb);
         }
         // Factored rounds bind the lane weights at 6 and need any live buffer as src.
-        let round_binds = vec![
+        let round_binds = [
             (1, R_DIGITS),
             (2, R_AUX),
             (3, R_PARTIALS),
@@ -438,17 +397,18 @@ impl Session {
         let mut passes = vec![Pass {
             shader: SHADER_ROUND,
             wgs,
-            binds: round_binds,
+            binds: &round_binds,
             params,
         }];
         let add_off = NT * wgs;
         let add_wgs = n_pairs.div_ceil(WG);
         let add_live = if k == 0 { lay.len } else { lay.w_len(k) };
+        let add_binds = [(1, R_DIGITS), (2, R_AUX), (3, R_PARTIALS), (5, dst_region)];
         if n_pairs > 0 {
             passes.push(Pass {
                 shader: SHADER_ADDITIONAL,
                 wgs: add_wgs,
-                binds: vec![(1, R_DIGITS), (2, R_AUX), (3, R_PARTIALS), (5, dst_region)],
+                binds: &add_binds,
                 params: [
                     n_pairs,
                     0,
@@ -479,19 +439,11 @@ impl Session {
         passes.push(Pass {
             shader: SHADER_REDUCE,
             wgs: 1,
-            binds: vec![(3, R_PARTIALS), (4, R_OUT)],
+            binds: &[(3, R_PARTIALS), (4, R_OUT)],
             params: [wgs, add_wgs, add_off, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         });
 
-        let mut param_bytes = Vec::with_capacity(passes.len() * PARAMS_BYTES);
-        let mut args = vec![passes.len() as u32];
-        for pass in &passes {
-            push_u32s(&mut param_bytes, &pass.params);
-            args.extend_from_slice(&[pass.shader, pass.wgs, pass.binds.len() as u32]);
-            for &(binding, region) in &pass.binds {
-                args.extend_from_slice(&[binding, region]);
-            }
-        }
+        let (mut args, param_bytes) = range::encode_passes(&passes);
         let table_len = if last && dst_handle.is_some() {
             lay.table_len(k) as usize * FIELD_BYTES
         } else {
@@ -636,9 +588,7 @@ fn open_session(job: &RelationRangeJob<'_>, rounds: usize) -> Result<Session, Gp
         WeightsKind::Factored => {
             base_vec.reserve(job.lane_weights.len() + job.lane_map.len() * 4 + 16);
             base_vec.extend_from_slice(job.lane_weights);
-            for w in job.lane_map {
-                base_vec.extend_from_slice(&w.to_le_bytes());
-            }
+            range::push_u32s(&mut base_vec, job.lane_map);
             base_vec.resize(base_vec.len().div_ceil(16) * 16, 0);
             &base_vec
         }
@@ -671,7 +621,7 @@ fn open_session(job: &RelationRangeJob<'_>, rounds: usize) -> Result<Session, Gp
     let regions = [Region::upload(&digits), Region::upload(base)];
     if let Err(e) = mailbox::call(OP_UPLOAD_MULTI, &args, &regions) {
         if let Some(h) = session.handles.take() {
-            destroy(&h.all());
+            range::destroy(&h.all());
         }
         return Err(e);
     }
